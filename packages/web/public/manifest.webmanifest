@@ -1,0 +1,17 @@
+{
+  "name": "MarkLoom",
+  "short_name": "MarkLoom",
+  "description": "本地优先、三端互通、Agent 原生的开源 Markdown 编辑器与展示器",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

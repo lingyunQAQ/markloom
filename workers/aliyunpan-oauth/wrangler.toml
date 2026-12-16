@@ -1,0 +1,6 @@
+name = "markloom-aliyunpan-oauth"
+main = "index.ts"
+compatibility_date = "2026-01-01"
+
+# 请通过 `wrangler secret put ALIYUNPAN_CLIENT_ID` 和 `wrangler secret put ALIYUNPAN_CLIENT_SECRET` 设置密钥
+# 切勿将明文密钥提交到 Git 仓库

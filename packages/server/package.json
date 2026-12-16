@@ -1,0 +1,27 @@
+{
+  "name": "@markloom/server",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "bin": {
+    "markloom": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/cli.ts serve --vault ../../demo-vault"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.14.0",
+    "@markloom/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.8.0",
+    "hono": "^4.7.5",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
