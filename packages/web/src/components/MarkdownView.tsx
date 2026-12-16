@@ -5,11 +5,11 @@ import 'highlight.js/styles/github-dark.css';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { Marked } from 'marked';
-import mermaid from 'mermaid';
 
 interface MarkdownViewProps {
   content: string;
   theme: 'light' | 'dark';
+  hideLeadingTitle?: string;
   onOpenWikiLink?: (target: string) => void;
 }
 
@@ -37,7 +37,6 @@ function preprocessMarkdown(raw: string): {
   const mathTokens = new Map<string, string>();
   let tokenSeq = 0;
 
-  // 先切分围栏代码块，避免误处理代码块内部的 $ 与 [[]]
   const segments = raw.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
   const processed = segments.map((seg, idx) => {
     if (idx % 2 === 1) {
@@ -51,14 +50,14 @@ function preprocessMarkdown(raw: string): {
       const key = `MARKLOOM_MATH_BLOCK_${tokenSeq++}_END`;
       try {
         const html = katex.renderToString(expr.trim(), { displayMode: true, throwOnError: false });
-        mathTokens.set(key, `<div class="katex-display-wrap">${html}</div>`);
+        mathTokens.set(key, `<div class="katex-card">${html}</div>`);
       } catch {
         mathTokens.set(key, `<pre>${escapeHtml(expr)}</pre>`);
       }
       return `\n\n${key}\n\n`;
     });
 
-    // 行内公式 $...$（避开行内反引号与金额 $100）
+    // 行内公式 $...$ 与 [[双链]]
     const inlineParts = out.split(/(`[^`\n]+`)/g);
     out = inlineParts
       .map((part, pIdx) => {
@@ -80,7 +79,6 @@ function preprocessMarkdown(raw: string): {
           return key;
         });
 
-        // 转换 [[双链]]
         text = text.replace(/\[\[([^\]|\r\n]+)(?:\|([^\]\r\n]+))?\]\]/g, (_, target: string, alias?: string) => {
           const t = target.trim();
           const label = (alias ?? t).trim();
@@ -96,35 +94,77 @@ function preprocessMarkdown(raw: string): {
   return { markdown: processed.join(''), mathTokens };
 }
 
-export const MarkdownView: React.FC<MarkdownViewProps> = ({ content, theme, onOpenWikiLink }) => {
+export const MarkdownView: React.FC<MarkdownViewProps> = ({
+  content,
+  theme,
+  hideLeadingTitle,
+  onOpenWikiLink,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const renderedHtml = useMemo(() => {
+  const { renderedHtml, mermaidSources } = useMemo(() => {
     const body = stripFrontmatter(content);
     const { markdown, mathTokens } = preprocessMarkdown(body);
+    const mermaidSources = new Map<string, string>();
+    let mermaidSeq = 0;
 
     const markedInstance = new Marked({
       gfm: true,
       breaks: false,
     });
 
+    let headingIndex = 0;
+    const normalizedHidden = hideLeadingTitle?.trim().toLowerCase();
+
     markedInstance.use({
       renderer: {
+        heading({ tokens, depth }) {
+          const innerHtml = this.parser.parseInline(tokens);
+          const plainText = innerHtml.replace(/<[^>]+>/g, '').trim().toLowerCase();
+          const currentIdx = headingIndex++;
+          if (currentIdx === 0 && depth === 1 && normalizedHidden && plainText === normalizedHidden) {
+            return `<span class="sr-heading-anchor" data-heading-idx="0"></span>`;
+          }
+          return `<h${depth} data-heading-idx="${currentIdx}">${innerHtml}</h${depth}>\n`;
+        },
+        table(token) {
+          const headerCells = token.header
+            .map((cell) => {
+              const alignAttr = cell.align ? ` style="text-align:${cell.align}"` : '';
+              return `<th${alignAttr}>${this.parser.parseInline(cell.tokens)}</th>`;
+            })
+            .join('');
+          const bodyRows = token.rows
+            .map((row) => {
+              const cells = row
+                .map((cell) => {
+                  const alignAttr = cell.align ? ` style="text-align:${cell.align}"` : '';
+                  return `<td${alignAttr}>${this.parser.parseInline(cell.tokens)}</td>`;
+                })
+                .join('');
+              return `<tr>${cells}</tr>`;
+            })
+            .join('');
+          return `<div class="md-table-wrap"><table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table></div>\n`;
+        },
         code({ text, lang }) {
           const language = (lang || '').trim().toLowerCase();
           if (language === 'mermaid') {
-            return `<div class="mermaid-block"><div class="mermaid">${escapeHtml(text)}</div></div>`;
+            const id = `ml_mmd_slot_${mermaidSeq++}`;
+            mermaidSources.set(id, text);
+            return `<div class="mermaid-block"><div class="mermaid-src" id="${id}"></div></div>\n`;
           }
           const highlighted =
             language && hljs.getLanguage(language)
               ? hljs.highlight(text, { language }).value
               : hljs.highlightAuto(text).value;
-          return `<pre><button type="button" class="copy-code-btn">复制</button><code class="hljs language-${escapeHtml(language || 'text')}">${highlighted}</code></pre>`;
+          const label = escapeHtml(language || 'text');
+          return `<div class="code-card"><div class="code-card-head"><span>${label}</span><button type="button" class="copy-code-btn">复制</button></div><pre><code class="hljs language-${label}">${highlighted}</code></pre></div>\n`;
         },
         link({ href, text }) {
           if (href && href.startsWith('wikilink://')) {
             const target = decodeURIComponent(href.slice('wikilink://'.length));
-            return `<a href="#" class="wikilink" data-wikilink="${escapeHtml(target)}">${text}</a>`;
+            return `<button type="button" class="wikilink" data-wikilink="${escapeHtml(target)}">${text}</button>`;
           }
           return `<a href="${escapeHtml(href || '#')}" target="_blank" rel="noopener noreferrer">${text}</a>`;
         },
@@ -136,32 +176,51 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({ content, theme, onOp
       html = html.replaceAll(token, replacement);
     }
 
-    return DOMPurify.sanitize(html, {
-      ADD_ATTR: ['data-wikilink', 'target', 'rel'],
+    const sanitized = DOMPurify.sanitize(html, {
+      ADD_TAGS: ['button'],
+      ADD_ATTR: ['data-wikilink', 'data-heading-idx', 'target', 'rel', 'type'],
     });
-  }, [content]);
+    return { renderedHtml: sanitized, mermaidSources };
+  }, [content, hideLeadingTitle]);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
 
-    // 渲染 Mermaid 流程图
-    const mermaidNodes = Array.from(el.querySelectorAll<HTMLElement>('.mermaid'));
-    if (mermaidNodes.length > 0) {
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: theme === 'dark' ? 'dark' : 'default',
-        securityLevel: 'strict',
-      });
-      mermaid.run({ nodes: mermaidNodes }).catch(() => {
-        // 语法未输入完整时不崩溃
-      });
+    let cancelled = false;
+    if (mermaidSources.size > 0) {
+      import('mermaid')
+        .then(async ({ default: mermaid }) => {
+          if (cancelled) return;
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: theme === 'dark' ? 'dark' : 'neutral',
+            securityLevel: 'strict',
+          });
+
+          let idx = 0;
+          for (const [slotId, src] of mermaidSources.entries()) {
+            const node = el.querySelector<HTMLElement>(`#${slotId}`);
+            if (!node || cancelled) continue;
+            try {
+              const uid = `ml_mmd_${Date.now()}_${idx++}_${Math.random().toString(36).slice(2, 7)}`;
+              const { svg } = await mermaid.render(uid, src);
+              if (!cancelled) {
+                node.innerHTML = `<div class="mermaid">${svg}</div>`;
+              }
+            } catch {
+              if (!cancelled) {
+                node.textContent = src;
+              }
+            }
+          }
+        })
+        .catch(() => {});
     }
 
-    // 绑定复制代码与双链跳转事件
     const handleClick = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement;
-      const wikiEl = target.closest<HTMLAnchorElement>('a[data-wikilink]');
+      const wikiEl = target.closest<HTMLButtonElement>('button[data-wikilink]');
       if (wikiEl) {
         ev.preventDefault();
         const linkTarget = wikiEl.getAttribute('data-wikilink');
@@ -173,8 +232,8 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({ content, theme, onOp
 
       const copyBtn = target.closest<HTMLButtonElement>('button.copy-code-btn');
       if (copyBtn) {
-        const pre = copyBtn.parentElement;
-        const codeText = pre?.querySelector('code')?.textContent ?? '';
+        const card = copyBtn.closest('.code-card');
+        const codeText = card?.querySelector('pre code')?.textContent ?? '';
         navigator.clipboard?.writeText(codeText).then(() => {
           copyBtn.textContent = '已复制';
           setTimeout(() => {
@@ -186,9 +245,10 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({ content, theme, onOp
 
     el.addEventListener('click', handleClick);
     return () => {
+      cancelled = true;
       el.removeEventListener('click', handleClick);
     };
-  }, [renderedHtml, theme, onOpenWikiLink]);
+  }, [renderedHtml, mermaidSources, theme, onOpenWikiLink]);
 
   return (
     <div

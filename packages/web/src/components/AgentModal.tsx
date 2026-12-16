@@ -37,7 +37,7 @@ export const AgentModal: React.FC<AgentModalProps> = ({ open, onClose }) => {
             <Bot size={18} />
             接入 AI Agent（MCP + Skills）
           </h3>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
@@ -46,29 +46,20 @@ export const AgentModal: React.FC<AgentModalProps> = ({ open, onClose }) => {
           将下方配置添加到 <strong>Claude Code / Cursor / Antigravity</strong> 的 MCP 配置中，Agent 即可读写检索笔记并通过 PR 式提案提交修改。
         </p>
 
-        <div style={{ position: 'relative', marginBottom: 16 }}>
-          <pre
-            style={{
-              background: 'var(--code-bg)',
-              color: 'var(--code-text)',
-              padding: 14,
-              borderRadius: 10,
-              fontSize: 12.5,
-              overflowX: 'auto',
-              margin: 0,
-            }}
-          >
-            {jsonText}
-          </pre>
-          <button
-            type="button"
-            className="copy-code-btn"
-            style={{ top: 10, right: 10, display: 'inline-flex', alignItems: 'center', gap: 4 }}
-            onClick={handleCopy}
-          >
-            {copied ? <Check size={12} /> : <Copy size={12} />}
-            {copied ? '已复制' : '复制 JSON'}
-          </button>
+        <div className="code-card" style={{ marginTop: 0, marginBottom: 16 }}>
+          <div className="code-card-head">
+            <span>mcpServers.json</span>
+            <button
+              type="button"
+              className="copy-code-btn"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              onClick={handleCopy}
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              {copied ? '已复制' : '复制 JSON'}
+            </button>
+          </div>
+          <pre>{jsonText}</pre>
         </div>
 
         <h4 style={{ margin: '0 0 8px', fontSize: 13.5 }}>内置协作 Skills（位于仓库 skills/ 目录）</h4>
@@ -78,9 +69,9 @@ export const AgentModal: React.FC<AgentModalProps> = ({ open, onClose }) => {
               key={s.name}
               style={{
                 padding: '10px 12px',
-                borderRadius: 8,
-                border: '1px solid var(--border)',
-                background: 'var(--bg)',
+                borderRadius: 10,
+                border: '1px solid var(--border-subtle)',
+                background: 'var(--bg-subtle)',
               }}
             >
               <div style={{ fontWeight: 600, fontSize: 13 }}>

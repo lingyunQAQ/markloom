@@ -8,9 +8,15 @@ interface SyncModalProps {
   open: boolean;
   onClose: () => void;
   onSyncCompleted: () => Promise<void>;
+  onConfigUpdated?: (cfg: MaskedSyncConfig) => void;
 }
 
-export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onSyncCompleted }) => {
+export const SyncModal: React.FC<SyncModalProps> = ({
+  open,
+  onClose,
+  onSyncCompleted,
+  onConfigUpdated,
+}) => {
   const [config, setConfig] = useState<MaskedSyncConfig | null>(null);
   const [provider, setProvider] = useState<SyncProviderKind>('jianguoyun');
 
@@ -134,6 +140,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onSyncCompl
         },
       });
       setConfig(saved.config);
+      onConfigUpdated?.(saved.config);
       setJgyPass('');
       setDavPass('');
       setAliClientSecret('');
@@ -201,7 +208,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onSyncCompl
             <Cloud size={18} />
             多云增量同步设置（Manifest 三向同步）
           </h3>
-          <button type="button" className="btn btn-icon" onClick={onClose}>
+          <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
@@ -364,7 +371,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({ open, onClose, onSyncCompl
 
             {qrImg && (
               <div style={{ textAlign: 'center', marginBottom: 12 }}>
-                <img src={qrImg} alt="阿里云盘扫码登录" style={{ borderRadius: 10, border: '1px solid var(--border)' }} />
+                <img src={qrImg} alt="阿里云盘扫码登录" style={{ borderRadius: 10, border: '1px solid var(--border-subtle)' }} />
               </div>
             )}
           </div>

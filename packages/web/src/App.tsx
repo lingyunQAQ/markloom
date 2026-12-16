@@ -1,55 +1,102 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
   BookOpen,
   Bot,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   Columns2,
   Eye,
-  FilePlus,
   FileText,
   Folder,
   FolderOpen,
   GitPullRequest,
   Inbox,
   Link2,
+  ListTree,
   Moon,
+  PanelRight,
   PenLine,
+  Plus,
   Save,
   Search,
   Send,
+  Sparkles,
   Sun,
   Trash2,
 } from 'lucide-react';
 import { api, ApiError, getSavedToken, setSavedToken } from './api';
 import { AgentModal } from './components/AgentModal';
+import { CreateNoteModal } from './components/CreateNoteModal';
 import { MarkdownView } from './components/MarkdownView';
 import { ProposalsPane } from './components/ProposalsPane';
 import { SyncModal } from './components/SyncModal';
-import type { ChangeProposal, NoteDetail, NoteMeta, SearchHit, TreeNode } from './types';
+import type {
+  ChangeProposal,
+  MaskedSyncConfig,
+  NoteDetail,
+  NoteMeta,
+  SearchHit,
+  TreeNode,
+} from './types';
 
-type ViewMode = 'edit' | 'split' | 'preview';
+type ViewMode = 'preview' | 'split' | 'edit';
 type MainTab = 'editor' | 'proposals' | 'inbox';
-type MobileTab = 'notes' | 'view' | 'inbox' | 'proposals' | 'sync';
+type MobileTab = 'notes' | 'view' | 'inbox' | 'proposals';
 
-function useIsMobile(): boolean {
-  const [isMobile, setIsMobile] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+function useViewportSize(): { width: number; isMobile: boolean } {
+  const [width, setWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440
   );
   useEffect(() => {
-    const onResize = () => setIsMobile(window.innerWidth < 768);
+    const onResize = () => setWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
-  return isMobile;
+  return { width, isMobile: width < 768 };
+}
+
+function describeSyncProvider(cfg: MaskedSyncConfig | null): {
+  label: string;
+  subLabel: string;
+  online: boolean;
+} {
+  if (!cfg || cfg.provider === 'none') {
+    return { label: '云同步 · 未启用', subLabel: '本地优先 · 仅本地存储', online: false };
+  }
+  if (cfg.provider === 'jianguoyun') {
+    const ready = Boolean(cfg.jianguoyun.username && cfg.jianguoyun.hasPassword);
+    return {
+      label: '云同步 · 坚果云',
+      subLabel: ready ? '本地优先 · 坚果云已配置' : '坚果云待完善密码',
+      online: ready,
+    };
+  }
+  if (cfg.provider === 'aliyunpan') {
+    const ready = cfg.aliyunpan.hasAccessToken;
+    return {
+      label: '云同步 · 阿里云盘',
+      subLabel: ready ? '本地优先 · 阿里云盘已授权' : '阿里云盘待扫码授权',
+      online: ready,
+    };
+  }
+  const ready = Boolean(cfg.webdav.endpoint);
+  return {
+    label: '云同步 · WebDAV',
+    subLabel: ready ? '本地优先 · WebDAV 已配置' : 'WebDAV 待配置地址',
+    online: ready,
+  };
 }
 
 export const App: React.FC = () => {
-  const isMobile = useIsMobile();
+  const { width: viewportWidth, isMobile } = useViewportSize();
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     localStorage.getItem('markloom_theme') === 'dark' ? 'dark' : 'light'
   );
-  const [vaultName, setVaultName] = useState('MarkLoom');
+  const [vaultName, setVaultName] = useState('demo-vault');
   const [needToken, setNeedToken] = useState(false);
   const [tokenInput, setTokenInput] = useState(getSavedToken());
 
@@ -59,6 +106,7 @@ export const App: React.FC = () => {
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTag, setActiveTag] = useState('');
+  const [tagsExpanded, setTagsExpanded] = useState(false);
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
 
   const [activePath, setActivePath] = useState('');
@@ -66,25 +114,44 @@ export const App: React.FC = () => {
   const [draftContent, setDraftContent] = useState('');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [viewMode, setViewMode] = useState<ViewMode>('preview');
   const [mainTab, setMainTab] = useState<MainTab>('editor');
   const [mobileTab, setMobileTab] = useState<MobileTab>('view');
+  const [inspectorOverride, setInspectorOverride] = useState<boolean | null>(null);
+  const [activeTocIdx, setActiveTocIdx] = useState(0);
 
   const [proposals, setProposals] = useState<ChangeProposal[]>([]);
+  const [dismissedBannerIds, setDismissedBannerIds] = useState<Record<string, boolean>>({});
+  const [syncConfig, setSyncConfig] = useState<MaskedSyncConfig | null>(null);
+
   const [inboxText, setInboxText] = useState('');
+  const [inboxContent, setInboxContent] = useState('');
   const [inboxNotice, setInboxNotice] = useState('');
 
+  const [createOpen, setCreateOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const previewScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('markloom_theme', theme);
   }, [theme]);
+
+  // 切换分屏/展示模式时清除手动大纲覆盖，避免小屏分屏挤压
+  useEffect(() => {
+    setInspectorOverride(null);
+  }, [viewMode]);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [activePath]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -112,6 +179,10 @@ export const App: React.FC = () => {
         setNoteDetail(res.note);
         setDraftContent(res.note.content);
         setDirty(false);
+        setActiveTocIdx(0);
+        if (previewScrollRef.current) {
+          previewScrollRef.current.scrollTop = 0;
+        }
       } catch (err) {
         handleApiError(err);
       }
@@ -122,10 +193,11 @@ export const App: React.FC = () => {
   const refreshAll = useCallback(
     async (preferredPath?: string) => {
       try {
-        const [health, notesRes, propRes] = await Promise.all([
+        const [health, notesRes, propRes, syncRes] = await Promise.all([
           api.health(),
           api.listNotes({ q: searchQuery || undefined, tag: activeTag || undefined }),
           api.listProposals(),
+          api.getSyncConfig().catch(() => null),
         ]);
         setVaultName(health.vaultName);
         setNotes(notesRes.notes);
@@ -133,13 +205,16 @@ export const App: React.FC = () => {
         setTags(notesRes.tags);
         setHits(notesRes.hits);
         setProposals(propRes.proposals);
+        if (syncRes) setSyncConfig(syncRes.config);
         setNeedToken(false);
 
         const target =
           preferredPath ||
           (activePath && notesRes.notes.some((n) => n.path === activePath)
             ? activePath
-            : notesRes.notes[0]?.path || '');
+            : notesRes.notes.find((n) => n.path.includes('欢迎'))?.path ||
+              notesRes.notes[0]?.path ||
+              '');
         if (target) {
           await loadNote(target);
         } else {
@@ -147,6 +222,12 @@ export const App: React.FC = () => {
           setNoteDetail(null);
           setDraftContent('');
         }
+
+        // 顺便拉取 Inbox.md 预览供速记视图实时查看
+        api
+          .readNote('Inbox.md')
+          .then((r) => setInboxContent(r.note.content))
+          .catch(() => setInboxContent(''));
       } catch (err) {
         handleApiError(err);
       }
@@ -159,7 +240,6 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 搜索与标签变化时刷新列表
   useEffect(() => {
     const timer = setTimeout(() => {
       api
@@ -171,7 +251,7 @@ export const App: React.FC = () => {
           setHits(res.hits);
         })
         .catch(handleApiError);
-    }, 180);
+    }, 160);
     return () => clearTimeout(timer);
   }, [searchQuery, activeTag, handleApiError]);
 
@@ -194,28 +274,31 @@ export const App: React.FC = () => {
     }
   }, [activePath, draftContent, handleApiError, loadNote, saving, showToast]);
 
-  // Ctrl+S / Cmd+S 保存快捷键
+  // 全局快捷键：Ctrl+S 保存，Ctrl+K 聚焦搜索，Esc 关闭弹窗
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSave();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setCreateOpen(false);
+        setSyncOpen(false);
+        setAgentOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleSave]);
 
-  const handleCreateNote = async () => {
-    const name = window.prompt('请输入新笔记路径（如 随笔/想法.md）：', '新笔记.md');
-    if (!name?.trim()) return;
-    const relPath = name.trim().endsWith('.md') ? name.trim() : `${name.trim()}.md`;
-    const title = relPath.split('/').pop()?.replace(/\.md$/i, '') || '新笔记';
-    const initial = `---\ntitle: ${title}\ntags: [笔记]\n---\n\n# ${title}\n\n`;
+  const handleCreateNote = async (relPath: string, initialContent: string) => {
     try {
-      await api.saveNote(relPath, initial);
+      await api.saveNote(relPath, initialContent);
       await refreshAll(relPath);
       setMainTab('editor');
+      setViewMode(isMobile ? 'edit' : 'split');
       if (isMobile) setMobileTab('view');
       showToast(`已创建 ${relPath}`);
     } catch (err) {
@@ -225,9 +308,14 @@ export const App: React.FC = () => {
 
   const handleDeleteNote = async () => {
     if (!activePath) return;
-    if (!window.confirm(`确定删除 ${activePath} 吗？此操作将直接删除本地文件。`)) return;
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      setTimeout(() => setConfirmDelete(false), 3200);
+      return;
+    }
     try {
       await api.deleteNote(activePath);
+      setConfirmDelete(false);
       showToast(`已删除 ${activePath}`);
       await refreshAll();
     } catch (err) {
@@ -253,6 +341,16 @@ export const App: React.FC = () => {
     },
     [isMobile, loadNote, notes, showToast]
   );
+
+  const handleScrollToHeading = (idx: number) => {
+    setActiveTocIdx(idx);
+    const root = previewScrollRef.current;
+    if (!root) return;
+    const targetEl = root.querySelector<HTMLElement>(`[data-heading-idx="${idx}"]`);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
 
   const handleApproveProposal = async (id: string, force = false) => {
     try {
@@ -282,7 +380,7 @@ export const App: React.FC = () => {
   };
 
   const handleCreateDemoProposal = async () => {
-    const target = activePath || 'Inbox.md';
+    const target = activePath || '欢迎使用 MarkLoom.md';
     const current =
       target === activePath && draftContent
         ? draftContent
@@ -294,12 +392,12 @@ export const App: React.FC = () => {
       targetPath: target,
       operation: 'update',
       content: addition,
-      author: 'note-polisher-demo',
-      reason: '演示 Agent PR 式变更提案：在文末追加整理建议章节',
+      author: 'note-polisher',
+      reason: '补充结构化摘要与待办追踪章节',
     });
     const propRes = await api.listProposals();
     setProposals(propRes.proposals);
-    showToast('已生成演示变更提案');
+    showToast('已生成待审阅变更提案');
   };
 
   const handleSubmitInbox = async (e: React.FormEvent) => {
@@ -309,7 +407,7 @@ export const App: React.FC = () => {
       await api.appendInbox(inboxText.trim(), isMobile ? 'mobile' : 'web');
       setInboxText('');
       setInboxNotice('已快速写入 Inbox.md');
-      setTimeout(() => setInboxNotice(''), 2200);
+      setTimeout(() => setInboxNotice(''), 2400);
       await refreshAll(activePath === 'Inbox.md' ? 'Inbox.md' : undefined);
     } catch (err) {
       handleApiError(err);
@@ -334,10 +432,40 @@ export const App: React.FC = () => {
     });
   };
 
-  const pendingCount = useMemo(
-    () => proposals.filter((p) => p.status === 'pending').length,
+  const pendingProposals = useMemo(
+    () => proposals.filter((p) => p.status === 'pending'),
     [proposals]
   );
+
+  // 当前文档上方内嵌的 PR 提案横幅：优先显示当前打开文档的待审提案
+  const activeBannerProposal = useMemo(() => {
+    const candidates = pendingProposals.filter((p) => !dismissedBannerIds[p.id]);
+    return (
+      candidates.find((p) => p.targetPath === activePath) ||
+      candidates[0] ||
+      null
+    );
+  }, [activePath, dismissedBannerIds, pendingProposals]);
+
+  const syncMeta = useMemo(() => describeSyncProvider(syncConfig), [syncConfig]);
+  const effectiveMode: ViewMode = isMobile && viewMode === 'split' ? 'preview' : viewMode;
+
+  // 右侧悬浮卡片自动显示策略：窄桌面分屏（<1480px）默认收起以防表格折行，支持手动开关
+  const autoShowInspector =
+    !isMobile &&
+    viewportWidth >= 1024 &&
+    mainTab === 'editor' &&
+    noteDetail !== null &&
+    (effectiveMode !== 'split' || viewportWidth >= 1480);
+  const showInspector =
+    !isMobile &&
+    mainTab === 'editor' &&
+    noteDetail !== null &&
+    (inspectorOverride !== null ? inspectorOverride : autoShowInspector);
+
+  const inboxCount = useMemo(() => {
+    return (inboxContent.match(/^- \[/gm) ?? []).length;
+  }, [inboxContent]);
 
   const renderTreeNodes = (nodes: TreeNode[], depth = 0): React.ReactNode =>
     nodes.map((node) => {
@@ -347,13 +475,15 @@ export const App: React.FC = () => {
           <div key={node.path}>
             <div
               className="tree-row"
-              style={{ paddingLeft: 8 + depth * 14 }}
+              style={{ paddingLeft: 10 + depth * 14 }}
               onClick={() =>
                 setExpandedDirs((prev) => ({ ...prev, [node.path]: !isExpanded }))
               }
             >
               {isExpanded ? <FolderOpen size={15} /> : <Folder size={15} />}
-              <span>{node.name}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {node.name}
+              </span>
             </div>
             {isExpanded && node.children && renderTreeNodes(node.children, depth + 1)}
           </div>
@@ -363,7 +493,7 @@ export const App: React.FC = () => {
         <div
           key={node.path}
           className={`tree-row ${activePath === node.path ? 'active' : ''}`}
-          style={{ paddingLeft: 8 + depth * 14 }}
+          style={{ paddingLeft: 10 + depth * 14 }}
           onClick={() => {
             loadNote(node.path);
             setMainTab('editor');
@@ -380,42 +510,126 @@ export const App: React.FC = () => {
 
   const sidebarEl = (
     <aside className="sidebar">
-      <div className="sidebar-section">
-        <div className="search-box">
-          <Search size={14} color="var(--text-soft)" />
-          <input
-            placeholder="搜索笔记标题或正文..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-          />
-        </div>
-        {tags.length > 0 && (
-          <div className="tag-strip">
-            <button
-              type="button"
-              className={`tag-chip ${activeTag === '' ? 'active' : ''}`}
-              onClick={() => setActiveTag('')}
-            >
-              全部
-            </button>
-            {tags.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                className={`tag-chip ${activeTag === tag ? 'active' : ''}`}
-                onClick={() => setActiveTag((prev) => (prev === tag ? '' : tag))}
-              >
-                #{tag}
-              </button>
-            ))}
+      {!isMobile && (
+        <div className="brand-header">
+          <div className="brand-logo">
+            <BookOpen size={16} />
           </div>
+          <div style={{ minWidth: 0 }}>
+            <div className="brand-title">MarkLoom · {vaultName}</div>
+            <div className="brand-sub">{syncMeta.subLabel}</div>
+          </div>
+        </div>
+      )}
+
+      <button type="button" className="cta-new-note" onClick={() => setCreateOpen(true)}>
+        <Plus size={16} />
+        <span>新建笔记</span>
+      </button>
+
+      {!isMobile && (
+        <nav className="nav-quick-list" aria-label="工作区导航">
+          <button
+            type="button"
+            className={`nav-item ${mainTab === 'inbox' ? 'active' : ''}`}
+            onClick={() => setMainTab((t) => (t === 'inbox' ? 'editor' : 'inbox'))}
+          >
+            <span className="nav-item-left">
+              <Inbox size={16} />
+              <span className="nav-item-label">收件箱 Inbox</span>
+            </span>
+            {inboxCount > 0 && (
+              <span style={{ fontSize: 11.5, color: 'var(--text-soft)' }}>{inboxCount}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item ${mainTab === 'proposals' ? 'active' : ''}`}
+            onClick={() => setMainTab((t) => (t === 'proposals' ? 'editor' : 'proposals'))}
+          >
+            <span className="nav-item-left">
+              <GitPullRequest size={16} />
+              <span className="nav-item-label">Agent 审批台</span>
+            </span>
+            {pendingProposals.length > 0 && (
+              <span className="pill-badge pill-badge-warn">
+                <span className="status-dot warn" />
+                {pendingProposals.length} 待审
+              </span>
+            )}
+          </button>
+
+          <button type="button" className="nav-item" onClick={() => setSyncOpen(true)}>
+            <span className="nav-item-left">
+              <Cloud size={16} />
+              <span className="nav-item-label">{syncMeta.label}</span>
+            </span>
+            <span className={`status-dot ${syncMeta.online ? 'online' : 'offline'}`} />
+          </button>
+
+          <button type="button" className="nav-item" onClick={() => setAgentOpen(true)}>
+            <span className="nav-item-left">
+              <Bot size={16} />
+              <span className="nav-item-label">MCP 接入</span>
+            </span>
+          </button>
+        </nav>
+      )}
+
+      <div className="search-box">
+        <Search size={14} color="var(--text-soft)" />
+        <input
+          ref={searchInputRef}
+          placeholder="搜索笔记..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
+        {!isMobile && <kbd className="kbd-chip">⌘K</kbd>}
+      </div>
+
+      <div className="tag-filter-head">
+        <span className="section-caption">知识库目录 ({notes.length})</span>
+        {tags.length > 0 && (
+          <button
+            type="button"
+            className="tag-collapse-btn"
+            onClick={() => setTagsExpanded((v) => !v)}
+          >
+            <span>{activeTag ? `#${activeTag}` : `标签 (${tags.length})`}</span>
+            {tagsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+          </button>
         )}
       </div>
+
+      {(tagsExpanded || activeTag !== '') && tags.length > 0 && (
+        <div className="tag-strip">
+          <button
+            type="button"
+            className={`tag-chip ${activeTag === '' ? 'active' : ''}`}
+            onClick={() => setActiveTag('')}
+          >
+            全部
+          </button>
+          {tags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className={`tag-chip ${activeTag === tag ? 'active' : ''}`}
+              onClick={() => setActiveTag((prev) => (prev === tag ? '' : tag))}
+            >
+              #{tag}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="tree-scroll">
         {hits ? (
           hits.length === 0 ? (
-            <div style={{ padding: 14, fontSize: 13, color: 'var(--text-soft)' }}>没有匹配的笔记</div>
+            <div style={{ padding: 14, fontSize: 12.5, color: 'var(--text-soft)' }}>
+              没有匹配的笔记
+            </div>
           ) : (
             hits.map((h) => (
               <div
@@ -430,7 +644,16 @@ export const App: React.FC = () => {
               >
                 <div style={{ fontWeight: 600 }}>{h.title}</div>
                 {h.matches[0] && (
-                  <div style={{ fontSize: 11.5, color: 'var(--text-soft)' }}>
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      opacity: activePath === h.path ? 0.85 : 0.7,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      width: '100%',
+                    }}
+                  >
                     L{h.matches[0].line}: {h.matches[0].text}
                   </div>
                 )}
@@ -441,94 +664,183 @@ export const App: React.FC = () => {
           renderTreeNodes(tree)
         )}
       </div>
+
+      {!isMobile && (
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="tag-collapse-btn"
+            style={{ fontSize: 12.5, padding: '4px 6px' }}
+            title="切换深浅色主题"
+            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          >
+            {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+            <span>{theme === 'light' ? '深色模式' : '浅色模式'}</span>
+          </button>
+          <span style={{ fontSize: 11, color: 'var(--text-soft)', fontFamily: 'var(--font-mono)' }}>
+            v0.1.0
+          </span>
+        </div>
+      )}
     </aside>
   );
 
-  const effectiveMode: ViewMode = isMobile && viewMode === 'split' ? 'preview' : viewMode;
-
-  const editorWorkspaceEl = (
-    <div className="main-pane">
-      <div className="editor-toolbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-          <strong
-            style={{
-              fontSize: 13.5,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {activePath || '未选择笔记'}
-          </strong>
-          {dirty && (
-            <span className="brand-badge" style={{ background: 'var(--warn-soft)', color: 'var(--warn)' }}>
-              未保存
-            </span>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <div className="mode-tabs">
-            <button
-              type="button"
-              className={`mode-tab ${effectiveMode === 'preview' ? 'active' : ''}`}
-              onClick={() => setViewMode('preview')}
-            >
-              <Eye size={13} />
-              展示
-            </button>
-            {!isMobile && (
-              <button
-                type="button"
-                className={`mode-tab ${effectiveMode === 'split' ? 'active' : ''}`}
-                onClick={() => setViewMode('split')}
-              >
-                <Columns2 size={13} />
-                分屏
-              </button>
+  const editorCardEl = (
+    <main className="main-card">
+      <header className="doc-header">
+        <div className="doc-header-top">
+          <div className="doc-title-block">
+            <div className="doc-breadcrumb">
+              <span>{activePath || '未选择笔记'}</span>
+              {noteDetail && <span>· {noteDetail.wordCount} 字</span>}
+              {dirty && <span className="pill-badge pill-badge-warn">未保存</span>}
+            </div>
+            <h1 className="doc-title">{noteDetail?.title || 'MarkLoom 工作台'}</h1>
+            {noteDetail && noteDetail.tags.length > 0 && (
+              <div className="doc-meta-row">
+                {noteDetail.tags.map((t) => (
+                  <span key={t} className="doc-tag-pill">
+                    #{t}
+                  </span>
+                ))}
+              </div>
             )}
-            <button
-              type="button"
-              className={`mode-tab ${effectiveMode === 'edit' ? 'active' : ''}`}
-              onClick={() => setViewMode('edit')}
-            >
-              <PenLine size={13} />
-              编辑
-            </button>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={handleSave}
-            disabled={!activePath || !dirty || saving}
-          >
-            <Save size={14} />
-            {saving ? '保存中...' : '保存'}
-          </button>
+          <div className="doc-actions">
+            <div className="mode-tabs" role="group" aria-label="视图切换">
+              <button
+                type="button"
+                className={`mode-tab ${effectiveMode === 'preview' ? 'active' : ''}`}
+                onClick={() => setViewMode('preview')}
+              >
+                <Eye size={13} />
+                展示
+              </button>
+              {!isMobile && (
+                <button
+                  type="button"
+                  className={`mode-tab ${effectiveMode === 'split' ? 'active' : ''}`}
+                  onClick={() => setViewMode('split')}
+                >
+                  <Columns2 size={13} />
+                  分屏
+                </button>
+              )}
+              <button
+                type="button"
+                className={`mode-tab ${effectiveMode === 'edit' ? 'active' : ''}`}
+                onClick={() => setViewMode('edit')}
+              >
+                <PenLine size={13} />
+                编辑
+              </button>
+            </div>
 
-          <button
-            type="button"
-            className="btn btn-danger btn-icon"
-            title="删除笔记"
-            onClick={handleDeleteNote}
-            disabled={!activePath}
-          >
-            <Trash2 size={14} />
-          </button>
+            {!isMobile && noteDetail && (
+              <button
+                type="button"
+                className={`btn btn-sm ${showInspector ? 'active' : ''}`}
+                title="显示或收起右侧大纲与双链卡片"
+                onClick={() => setInspectorOverride(!showInspector)}
+              >
+                <PanelRight size={14} />
+                大纲
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              onClick={handleSave}
+              disabled={!activePath || !dirty || saving}
+            >
+              <Save size={13} />
+              {saving ? '保存中...' : '保存'}
+            </button>
+
+            <button
+              type="button"
+              className={`btn btn-sm btn-danger ${confirmDelete ? '' : 'btn-icon'}`}
+              title={confirmDelete ? '再次点击确认永久删除' : '删除笔记'}
+              onClick={handleDeleteNote}
+              disabled={!activePath}
+            >
+              <Trash2 size={14} />
+              {confirmDelete && <span>确认删除?</span>}
+            </button>
+          </div>
         </div>
-      </div>
+
+        {activeBannerProposal && (
+          <div className="agent-pr-banner">
+            <div className="agent-pr-banner-left">
+              <span className="status-dot warn" />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <strong>{activeBannerProposal.author}</strong> 对{' '}
+                <code>{activeBannerProposal.targetPath}</code> 提交了变更提案（
+                <span style={{ color: 'var(--success-text)', fontWeight: 600 }}>
+                  +{activeBannerProposal.diff.addedCount}
+                </span>{' '}
+                /{' '}
+                <span style={{ color: 'var(--danger)', fontWeight: 600 }}>
+                  -{activeBannerProposal.diff.removedCount}
+                </span>
+                ）· {activeBannerProposal.reason}
+              </span>
+            </div>
+            <div className="agent-pr-banner-actions">
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  setMainTab('proposals');
+                  if (isMobile) setMobileTab('proposals');
+                }}
+              >
+                预览 Diff
+              </button>
+              <span style={{ color: 'var(--border-strong)' }}>/</span>
+              <button
+                type="button"
+                className="link-btn"
+                style={{ color: 'var(--success-text)' }}
+                onClick={() => handleApproveProposal(activeBannerProposal.id, false)}
+              >
+                直接批准
+              </button>
+              <span style={{ color: 'var(--border-strong)' }}>/</span>
+              <button
+                type="button"
+                className="link-btn link-btn-muted"
+                onClick={() =>
+                  setDismissedBannerIds((prev) => ({ ...prev, [activeBannerProposal.id]: true }))
+                }
+              >
+                忽略
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
 
       <div className="split-container">
         {(effectiveMode === 'edit' || effectiveMode === 'split') && (
-          <div className="editor-col" style={{ borderRight: effectiveMode === 'split' ? undefined : 'none' }}>
+          <div
+            className="editor-col"
+            style={{ borderRight: effectiveMode === 'split' ? undefined : 'none' }}
+          >
             <div className="md-format-bar">
               <button type="button" onClick={() => insertMarkdownSnippet('## ')}>H2</button>
               <button type="button" onClick={() => insertMarkdownSnippet('**粗体**')}>B</button>
               <button type="button" onClick={() => insertMarkdownSnippet('\n- [ ] ')}>待办</button>
               <button type="button" onClick={() => insertMarkdownSnippet('\n> ')}>引用</button>
-              <button type="button" onClick={() => insertMarkdownSnippet('\n```ts\n\n```\n')}>代码块</button>
-              <button type="button" onClick={() => insertMarkdownSnippet('[[笔记名称]]')}>双链</button>
+              <button type="button" onClick={() => insertMarkdownSnippet('\n```ts\n\n```\n')}>
+                代码块
+              </button>
+              <button type="button" onClick={() => insertMarkdownSnippet('[[笔记名称]]')}>
+                双链
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -559,186 +871,250 @@ export const App: React.FC = () => {
 
         {(effectiveMode === 'preview' || effectiveMode === 'split') && (
           <div className="preview-col">
-            <div className="preview-scroll">
+            <div className="preview-scroll" ref={previewScrollRef}>
               <MarkdownView
                 content={draftContent}
                 theme={theme}
+                hideLeadingTitle={effectiveMode === 'preview' ? noteDetail?.title : undefined}
                 onOpenWikiLink={handleOpenWikiLink}
               />
             </div>
           </div>
         )}
-
-        {!isMobile && noteDetail && (
-          <aside className="inspector">
-            <p className="inspector-title">文章大纲（TOC）</p>
-            {noteDetail.headings.length === 0 ? (
-              <div style={{ fontSize: 12, color: 'var(--text-soft)', marginBottom: 16 }}>暂无标题</div>
-            ) : (
-              <div style={{ marginBottom: 18 }}>
-                {noteDetail.headings.map((h, i) => (
-                  <div
-                    key={i}
-                    className="toc-item"
-                    style={{ paddingLeft: 6 + (h.level - 1) * 10 }}
-                    title={h.text}
-                  >
-                    {h.text}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <p className="inspector-title">双向链接</p>
-            <div style={{ fontSize: 12, color: 'var(--text-soft)', marginBottom: 6 }}>
-              出链 ({noteDetail.links.length})
-            </div>
-            {noteDetail.links.map((l) => (
-              <div key={l} className="toc-item" onClick={() => handleOpenWikiLink(l)}>
-                <Link2 size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                {l}
-              </div>
-            ))}
-
-            <div style={{ fontSize: 12, color: 'var(--text-soft)', margin: '10px 0 6px' }}>
-              反向链接 ({noteDetail.backlinks.length})
-            </div>
-            {noteDetail.backlinks.map((b) => (
-              <div key={b} className="toc-item" onClick={() => loadNote(b)}>
-                <Link2 size={12} style={{ marginRight: 4, verticalAlign: 'middle' }} />
-                {b}
-              </div>
-            ))}
-          </aside>
-        )}
       </div>
-    </div>
+    </main>
   );
 
-  const inboxPaneEl = (
-    <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
-      <div className="inbox-card">
-        <h2 style={{ margin: '0 0 6px', fontSize: 18, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Inbox size={19} />
-          灵感速记收件箱（Inbox.md）
-        </h2>
-        <p style={{ margin: '0 0 14px', fontSize: 13, color: 'var(--text-soft)' }}>
-          手机端或桌面端随时记下一句灵感，自动追加时间戳到 <code>Inbox.md</code>，稍后可由 Agent 一键归档整理。
-        </p>
-        <form onSubmit={handleSubmitInbox}>
-          <textarea
-            className="form-input"
-            rows={4}
-            placeholder="记下你的想法、摘录或待办事项..."
-            value={inboxText}
-            onChange={(e) => setInboxText(e.target.value)}
-            style={{ resize: 'vertical', marginBottom: 10 }}
-          />
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 12.5, color: 'var(--success)' }}>{inboxNotice}</span>
-            <button type="submit" className="btn btn-primary" disabled={!inboxText.trim()}>
-              <Send size={14} />
-              写入 Inbox.md
-            </button>
-          </div>
-        </form>
+  const inspectorRailEl = showInspector && noteDetail && (
+    <aside className="inspector-rail">
+      <div className="floating-card">
+        <div className="floating-card-head">
+          <span>文章大纲 (TOC)</span>
+          <ListTree size={15} color="var(--text-soft)" />
+        </div>
+        {noteDetail.headings.length === 0 ? (
+          <div style={{ fontSize: 12, color: 'var(--text-soft)' }}>暂无标题</div>
+        ) : (
+          <nav className="toc-list" aria-label="文章大纲">
+            {noteDetail.headings.map((h, i) => (
+              <button
+                key={`${h.line}-${i}`}
+                type="button"
+                className={`toc-item ${activeTocIdx === i ? 'active' : ''}`}
+                style={{ paddingLeft: 6 + (h.level - 1) * 10 }}
+                title={h.text}
+                onClick={() => handleScrollToHeading(i)}
+              >
+                {h.text}
+              </button>
+            ))}
+          </nav>
+        )}
       </div>
-    </div>
+
+      <div className="floating-card">
+        <div className="floating-card-head">
+          <span>知识连接</span>
+          <Link2 size={15} color="var(--text-soft)" />
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span className="section-caption">出链 ({noteDetail.links.length})</span>
+          {noteDetail.links.length === 0 ? (
+            <span style={{ fontSize: 12, color: 'var(--text-soft)' }}>无出链</span>
+          ) : (
+            noteDetail.links.map((l) => (
+              <button
+                key={l}
+                type="button"
+                className="link-chip-item"
+                onClick={() => handleOpenWikiLink(l)}
+              >
+                <ArrowUpRight size={13} color="var(--text-soft)" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {l}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <span className="section-caption">反向链接 ({noteDetail.backlinks.length})</span>
+          {noteDetail.backlinks.length === 0 ? (
+            <span style={{ fontSize: 12, color: 'var(--text-soft)' }}>暂无反链</span>
+          ) : (
+            noteDetail.backlinks.map((b) => (
+              <button
+                key={b}
+                type="button"
+                className="link-chip-item"
+                onClick={() => loadNote(b)}
+              >
+                <ArrowDownLeft size={13} color="var(--text-soft)" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {b}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+
+        <button type="button" className="sync-footer-pill" onClick={() => setSyncOpen(true)}>
+          <span className={`status-dot ${syncMeta.online ? 'online' : 'offline'}`} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {syncMeta.label}
+          </span>
+        </button>
+      </div>
+    </aside>
+  );
+
+  const inboxCardEl = (
+    <main className="main-card">
+      <div className="pane-scroll">
+        <div className="pane-inner" style={{ maxWidth: 740 }}>
+          <div style={{ marginBottom: 18 }}>
+            <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Inbox size={20} />
+              灵感速记收件箱（Inbox.md）
+            </h2>
+            <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-soft)' }}>
+              手机端或桌面端随时记下一句灵感，自动附带时间戳追加到 <code>Inbox.md</code>，随后可由 Agent 一键归档并提交 Diff 提案。
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleSubmitInbox}
+            style={{
+              padding: 16,
+              borderRadius: 12,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border-subtle)',
+              marginBottom: 22,
+            }}
+          >
+            <textarea
+              className="form-input"
+              rows={3}
+              placeholder="记下你的想法、阅读摘录或待办事项..."
+              value={inboxText}
+              onChange={(e) => setInboxText(e.target.value)}
+              style={{ resize: 'vertical', marginBottom: 10, background: 'var(--bg-card)' }}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span style={{ fontSize: 12.5, color: 'var(--success-text)', fontWeight: 500 }}>
+                {inboxNotice}
+              </span>
+              <button type="submit" className="btn btn-primary" disabled={!inboxText.trim()}>
+                <Send size={14} />
+                写入 Inbox.md
+              </button>
+            </div>
+          </form>
+
+          <div
+            style={{
+              padding: 18,
+              borderRadius: 12,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-card)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+              <span className="section-caption">Inbox.md 实时记录流</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  loadNote('Inbox.md');
+                  setMainTab('editor');
+                  if (isMobile) setMobileTab('view');
+                }}
+              >
+                <Sparkles size={13} />
+                在编辑器打开
+              </button>
+            </div>
+            <MarkdownView
+              content={inboxContent || '暂无收件箱记录'}
+              theme={theme}
+              onOpenWikiLink={handleOpenWikiLink}
+            />
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+
+  const proposalsCardEl = (
+    <main className="main-card">
+      <ProposalsPane
+        proposals={proposals}
+        currentNotePath={activePath}
+        onApprove={handleApproveProposal}
+        onReject={handleRejectProposal}
+        onCreateDemoProposal={handleCreateDemoProposal}
+      />
+    </main>
   );
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <BookOpen size={18} color="var(--accent)" />
-          <span>MarkLoom</span>
-          <span className="brand-badge">{vaultName}</span>
-        </div>
+      {isMobile && (
+        <header className="mobile-topbar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <div className="brand-logo" style={{ width: 26, height: 26 }}>
+              <BookOpen size={14} />
+            </div>
+            <span style={{ fontWeight: 700, fontSize: 14 }}>MarkLoom</span>
+            <span className="pill-badge">{vaultName}</span>
+          </div>
 
-        <div className="topbar-actions">
-          <button type="button" className="btn" onClick={handleCreateNote}>
-            <FilePlus size={14} />
-            <span className="desktop-only">新建笔记</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              title="MCP 接入"
+              onClick={() => setAgentOpen(true)}
+            >
+              <Bot size={16} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              title="切换深浅色主题"
+              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+            >
+              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+            </button>
+          </div>
+        </header>
+      )}
 
-          <button
-            type="button"
-            className={`btn desktop-only ${mainTab === 'proposals' ? 'btn-primary' : ''}`}
-            onClick={() => setMainTab((t) => (t === 'proposals' ? 'editor' : 'proposals'))}
-          >
-            <GitPullRequest size={14} />
-            Agent 审批
-            {pendingCount > 0 && <span className="pill-count">{pendingCount}</span>}
-          </button>
-
-          <button
-            type="button"
-            className={`btn desktop-only ${mainTab === 'inbox' ? 'btn-primary' : ''}`}
-            onClick={() => setMainTab((t) => (t === 'inbox' ? 'editor' : 'inbox'))}
-          >
-            <Inbox size={14} />
-            速记
-          </button>
-
-          <button type="button" className="btn desktop-only" onClick={() => setSyncOpen(true)}>
-            <Cloud size={14} />
-            云同步
-          </button>
-
-          <button type="button" className="btn" onClick={() => setAgentOpen(true)}>
-            <Bot size={14} />
-            <span className="desktop-only">MCP 接入</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-icon"
-            title="切换深浅色主题"
-            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-          >
-            {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
-          </button>
-        </div>
-      </header>
-
-      <div className="workspace">
+      <div className="desktop-frame">
         {!isMobile ? (
           <>
             {sidebarEl}
-            {mainTab === 'proposals' ? (
-              <ProposalsPane
-                proposals={proposals}
-                currentNotePath={activePath}
-                onApprove={handleApproveProposal}
-                onReject={handleRejectProposal}
-                onCreateDemoProposal={handleCreateDemoProposal}
-              />
-            ) : mainTab === 'inbox' ? (
-              inboxPaneEl
-            ) : (
-              editorWorkspaceEl
-            )}
+            {mainTab === 'proposals'
+              ? proposalsCardEl
+              : mainTab === 'inbox'
+                ? inboxCardEl
+                : editorCardEl}
+            {inspectorRailEl}
           </>
         ) : (
           <>
             {mobileTab === 'notes' && sidebarEl}
-            {mobileTab === 'view' && editorWorkspaceEl}
-            {mobileTab === 'inbox' && inboxPaneEl}
-            {mobileTab === 'proposals' && (
-              <ProposalsPane
-                proposals={proposals}
-                currentNotePath={activePath}
-                onApprove={handleApproveProposal}
-                onReject={handleRejectProposal}
-                onCreateDemoProposal={handleCreateDemoProposal}
-              />
-            )}
+            {mobileTab === 'view' && editorCardEl}
+            {mobileTab === 'inbox' && inboxCardEl}
+            {mobileTab === 'proposals' && proposalsCardEl}
           </>
         )}
       </div>
 
       {isMobile && (
-        <nav className="mobile-nav">
+        <nav className="mobile-nav" aria-label="移动端导航">
           <button
             type="button"
             className={`mobile-nav-btn ${mobileTab === 'notes' ? 'active' : ''}`}
@@ -769,7 +1145,7 @@ export const App: React.FC = () => {
             onClick={() => setMobileTab('proposals')}
           >
             <GitPullRequest size={18} />
-            审批 {pendingCount > 0 ? `(${pendingCount})` : ''}
+            审批 {pendingProposals.length > 0 ? `(${pendingProposals.length})` : ''}
           </button>
           <button
             type="button"
@@ -782,10 +1158,17 @@ export const App: React.FC = () => {
         </nav>
       )}
 
+      <CreateNoteModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreate={handleCreateNote}
+      />
+
       <SyncModal
         open={syncOpen}
         onClose={() => setSyncOpen(false)}
         onSyncCompleted={() => refreshAll(activePath)}
+        onConfigUpdated={(cfg) => setSyncConfig(cfg)}
       />
 
       <AgentModal open={agentOpen} onClose={() => setAgentOpen(false)} />
@@ -803,7 +1186,7 @@ export const App: React.FC = () => {
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               placeholder="输入访问令牌"
-              style={{ marginBottom: 12 }}
+              style={{ marginBottom: 14 }}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button
@@ -825,14 +1208,15 @@ export const App: React.FC = () => {
         <div
           style={{
             position: 'fixed',
-            bottom: isMobile ? 72 : 20,
-            right: 20,
-            background: '#0f172a',
-            color: '#fff',
-            padding: '9px 14px',
+            bottom: isMobile ? 74 : 20,
+            right: 22,
+            background: 'var(--primary)',
+            color: 'var(--primary-fg)',
+            padding: '9px 15px',
             borderRadius: 10,
             fontSize: 13,
-            boxShadow: 'var(--shadow)',
+            fontWeight: 500,
+            boxShadow: 'var(--shadow-popover)',
             zIndex: 80,
           }}
         >
