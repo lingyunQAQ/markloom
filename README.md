@@ -53,9 +53,15 @@
 | :---: | :---: |
 | ![Desktop Light](./docs/images/desktop-light.png) | ![Desktop Dark](./docs/images/desktop-dark.png) |
 
-| Agent PR Diff Workbench | Mobile PWA (`390×844` Zero Overflow) |
-| :---: | :---: |
-| ![PR Diff Review](./docs/images/pr-diff-review.png) | ![Mobile PWA](./docs/images/mobile-pwa.png) |
+### Agent PR Diff Workbench (`1440×900` Dual-Pane)
+
+![PR Diff Review](./docs/images/pr-diff-review.png)
+
+### Mobile PWA (`390×844` Zero Horizontal Overflow)
+
+<p align="center">
+  <img src="./docs/images/mobile-pwa.png" alt="Mobile PWA" width="320" />
+</p>
 
 ---
 

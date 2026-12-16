@@ -60,17 +60,17 @@ function useViewportSize(): { width: number; isMobile: boolean } {
 
 function describeSyncProvider(cfg: MaskedSyncConfig | null): {
   label: string;
-  subLabel: string;
+  shortStatus: string;
   online: boolean;
 } {
   if (!cfg || cfg.provider === 'none') {
-    return { label: '云同步 · 未启用', subLabel: '本地优先 · 仅本地存储', online: false };
+    return { label: '云同步 · 未启用', shortStatus: '仅本地存储', online: false };
   }
   if (cfg.provider === 'jianguoyun') {
     const ready = Boolean(cfg.jianguoyun.username && cfg.jianguoyun.hasPassword);
     return {
       label: '云同步 · 坚果云',
-      subLabel: ready ? '本地优先 · 坚果云已配置' : '坚果云待完善密码',
+      shortStatus: ready ? '坚果云已配置' : '坚果云待完善',
       online: ready,
     };
   }
@@ -78,14 +78,14 @@ function describeSyncProvider(cfg: MaskedSyncConfig | null): {
     const ready = cfg.aliyunpan.hasAccessToken;
     return {
       label: '云同步 · 阿里云盘',
-      subLabel: ready ? '本地优先 · 阿里云盘已授权' : '阿里云盘待扫码授权',
+      shortStatus: ready ? '阿里云盘已授权' : '阿里云盘待扫码',
       online: ready,
     };
   }
   const ready = Boolean(cfg.webdav.endpoint);
   return {
     label: '云同步 · WebDAV',
-    subLabel: ready ? '本地优先 · WebDAV 已配置' : 'WebDAV 待配置地址',
+    shortStatus: ready ? 'WebDAV 已配置' : 'WebDAV 待配置',
     online: ready,
   };
 }
@@ -516,8 +516,8 @@ export const App: React.FC = () => {
             <BookOpen size={16} />
           </div>
           <div style={{ minWidth: 0 }}>
-            <div className="brand-title">MarkLoom · {vaultName}</div>
-            <div className="brand-sub">{syncMeta.subLabel}</div>
+            <div className="brand-title">MarkLoom</div>
+            <div className="brand-sub">{vaultName} · {syncMeta.shortStatus}</div>
           </div>
         </div>
       )}
@@ -688,143 +688,145 @@ export const App: React.FC = () => {
   const editorCardEl = (
     <main className="main-card">
       <header className="doc-header">
-        <div className="doc-header-top">
-          <div className="doc-title-block">
-            <div className="doc-breadcrumb">
-              <span>{activePath || '未选择笔记'}</span>
-              {noteDetail && <span>· {noteDetail.wordCount} 字</span>}
-              {dirty && <span className="pill-badge pill-badge-warn">未保存</span>}
-            </div>
-            <h1 className="doc-title">{noteDetail?.title || 'MarkLoom 工作台'}</h1>
-            {noteDetail && noteDetail.tags.length > 0 && (
-              <div className="doc-meta-row">
-                {noteDetail.tags.map((t) => (
-                  <span key={t} className="doc-tag-pill">
-                    #{t}
-                  </span>
-                ))}
+        <div className={`doc-header-inner ${effectiveMode === 'preview' ? 'align-reading' : ''}`}>
+          <div className="doc-header-top">
+            <div className="doc-title-block">
+              <div className="doc-breadcrumb">
+                <span>{activePath || '未选择笔记'}</span>
+                {noteDetail && <span>· {noteDetail.wordCount} 字</span>}
+                {dirty && <span className="pill-badge pill-badge-warn">未保存</span>}
               </div>
-            )}
-          </div>
+              <h1 className="doc-title">{noteDetail?.title || 'MarkLoom 工作台'}</h1>
+              {noteDetail && noteDetail.tags.length > 0 && (
+                <div className="doc-meta-row">
+                  {noteDetail.tags.map((t) => (
+                    <span key={t} className="doc-tag-pill">
+                      #{t}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
 
-          <div className="doc-actions">
-            <div className="mode-tabs" role="group" aria-label="视图切换">
-              <button
-                type="button"
-                className={`mode-tab ${effectiveMode === 'preview' ? 'active' : ''}`}
-                onClick={() => setViewMode('preview')}
-              >
-                <Eye size={13} />
-                展示
-              </button>
-              {!isMobile && (
+            <div className="doc-actions">
+              <div className="mode-tabs" role="group" aria-label="视图切换">
                 <button
                   type="button"
-                  className={`mode-tab ${effectiveMode === 'split' ? 'active' : ''}`}
-                  onClick={() => setViewMode('split')}
+                  className={`mode-tab ${effectiveMode === 'preview' ? 'active' : ''}`}
+                  onClick={() => setViewMode('preview')}
                 >
-                  <Columns2 size={13} />
-                  分屏
+                  <Eye size={13} />
+                  展示
+                </button>
+                {!isMobile && (
+                  <button
+                    type="button"
+                    className={`mode-tab ${effectiveMode === 'split' ? 'active' : ''}`}
+                    onClick={() => setViewMode('split')}
+                  >
+                    <Columns2 size={13} />
+                    分屏
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`mode-tab ${effectiveMode === 'edit' ? 'active' : ''}`}
+                  onClick={() => setViewMode('edit')}
+                >
+                  <PenLine size={13} />
+                  编辑
+                </button>
+              </div>
+
+              {!isMobile && noteDetail && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${showInspector ? 'active' : ''}`}
+                  title="显示或收起右侧大纲与双链卡片"
+                  onClick={() => setInspectorOverride(!showInspector)}
+                >
+                  <PanelRight size={14} />
+                  大纲
                 </button>
               )}
+
               <button
                 type="button"
-                className={`mode-tab ${effectiveMode === 'edit' ? 'active' : ''}`}
-                onClick={() => setViewMode('edit')}
+                className="btn btn-sm btn-primary"
+                onClick={handleSave}
+                disabled={!activePath || !dirty || saving}
               >
-                <PenLine size={13} />
-                编辑
+                <Save size={13} />
+                {saving ? '保存中...' : '保存'}
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn-sm btn-danger ${confirmDelete ? '' : 'btn-icon'}`}
+                title={confirmDelete ? '再次点击确认永久删除' : '删除笔记'}
+                onClick={handleDeleteNote}
+                disabled={!activePath}
+              >
+                <Trash2 size={14} />
+                {confirmDelete && <span>确认删除?</span>}
               </button>
             </div>
-
-            {!isMobile && noteDetail && (
-              <button
-                type="button"
-                className={`btn btn-sm ${showInspector ? 'active' : ''}`}
-                title="显示或收起右侧大纲与双链卡片"
-                onClick={() => setInspectorOverride(!showInspector)}
-              >
-                <PanelRight size={14} />
-                大纲
-              </button>
-            )}
-
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={handleSave}
-              disabled={!activePath || !dirty || saving}
-            >
-              <Save size={13} />
-              {saving ? '保存中...' : '保存'}
-            </button>
-
-            <button
-              type="button"
-              className={`btn btn-sm btn-danger ${confirmDelete ? '' : 'btn-icon'}`}
-              title={confirmDelete ? '再次点击确认永久删除' : '删除笔记'}
-              onClick={handleDeleteNote}
-              disabled={!activePath}
-            >
-              <Trash2 size={14} />
-              {confirmDelete && <span>确认删除?</span>}
-            </button>
           </div>
-        </div>
 
-        {activeBannerProposal && (
-          <div className="agent-pr-banner">
-            <div className="agent-pr-banner-left">
-              <span className="status-dot warn" />
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                <strong>{activeBannerProposal.author}</strong> 对{' '}
-                <code>{activeBannerProposal.targetPath}</code> 提交了变更提案（
-                <span style={{ color: 'var(--success-text)', fontWeight: 600 }}>
-                  +{activeBannerProposal.diff.addedCount}
-                </span>{' '}
-                /{' '}
-                <span style={{ color: 'var(--danger)', fontWeight: 600 }}>
-                  -{activeBannerProposal.diff.removedCount}
+          {activeBannerProposal && (
+            <div className="agent-pr-banner">
+              <div className="agent-pr-banner-left">
+                <span className="status-dot warn" />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <strong>{activeBannerProposal.author}</strong> 对{' '}
+                  <code>{activeBannerProposal.targetPath}</code> 提交了变更提案（
+                  <span style={{ color: 'var(--success-text)', fontWeight: 600 }}>
+                    +{activeBannerProposal.diff.addedCount}
+                  </span>{' '}
+                  /{' '}
+                  <span style={{ color: 'var(--danger)', fontWeight: 600 }}>
+                    -{activeBannerProposal.diff.removedCount}
+                  </span>
+                  ）· {activeBannerProposal.reason}
                 </span>
-                ）· {activeBannerProposal.reason}
-              </span>
+              </div>
+              <div className="agent-pr-banner-actions">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    setMainTab('proposals');
+                    if (isMobile) setMobileTab('proposals');
+                  }}
+                >
+                  预览 Diff
+                </button>
+                <span style={{ color: 'var(--border-strong)' }}>/</span>
+                <button
+                  type="button"
+                  className="link-btn"
+                  style={{ color: 'var(--success-text)' }}
+                  onClick={() => handleApproveProposal(activeBannerProposal.id, false)}
+                >
+                  直接批准
+                </button>
+                <span style={{ color: 'var(--border-strong)' }}>/</span>
+                <button
+                  type="button"
+                  className="link-btn link-btn-muted"
+                  onClick={() =>
+                    setDismissedBannerIds((prev) => ({ ...prev, [activeBannerProposal.id]: true }))
+                  }
+                >
+                  忽略
+                </button>
+              </div>
             </div>
-            <div className="agent-pr-banner-actions">
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => {
-                  setMainTab('proposals');
-                  if (isMobile) setMobileTab('proposals');
-                }}
-              >
-                预览 Diff
-              </button>
-              <span style={{ color: 'var(--border-strong)' }}>/</span>
-              <button
-                type="button"
-                className="link-btn"
-                style={{ color: 'var(--success-text)' }}
-                onClick={() => handleApproveProposal(activeBannerProposal.id, false)}
-              >
-                直接批准
-              </button>
-              <span style={{ color: 'var(--border-strong)' }}>/</span>
-              <button
-                type="button"
-                className="link-btn link-btn-muted"
-                onClick={() =>
-                  setDismissedBannerIds((prev) => ({ ...prev, [activeBannerProposal.id]: true }))
-                }
-              >
-                忽略
-              </button>
-            </div>
-          </div>
-        )}
+          )}
+        </div>
       </header>
 
-      <div className="split-container">
+      <div className={`split-container mode-${effectiveMode}`}>
         {(effectiveMode === 'edit' || effectiveMode === 'split') && (
           <div
             className="editor-col"
@@ -875,7 +877,7 @@ export const App: React.FC = () => {
               <MarkdownView
                 content={draftContent}
                 theme={theme}
-                hideLeadingTitle={effectiveMode === 'preview' ? noteDetail?.title : undefined}
+                hideLeadingTitle={noteDetail?.title}
                 onOpenWikiLink={handleOpenWikiLink}
               />
             </div>
@@ -972,56 +974,42 @@ export const App: React.FC = () => {
 
   const inboxCardEl = (
     <main className="main-card">
-      <div className="pane-scroll">
-        <div className="pane-inner" style={{ maxWidth: 740 }}>
-          <div style={{ marginBottom: 18 }}>
-            <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Inbox size={20} />
-              灵感速记收件箱（Inbox.md）
-            </h2>
-            <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--text-soft)' }}>
-              手机端或桌面端随时记下一句灵感，自动附带时间戳追加到 <code>Inbox.md</code>，随后可由 Agent 一键归档并提交 Diff 提案。
-            </p>
+      <div className="inbox-shell">
+        <div className="inbox-layout">
+          <div className="inbox-compose-card">
+            <div style={{ marginBottom: 14 }}>
+              <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Inbox size={19} />
+                灵感速记收件箱
+              </h2>
+              <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--text-soft)', lineHeight: 1.55 }}>
+                随时记下一句灵感，自动附带时间戳追加到 <code>Inbox.md</code>，之后可由 Agent 一键整理并提交 Diff 提案。
+              </p>
+            </div>
+
+            <form onSubmit={handleSubmitInbox}>
+              <textarea
+                className="form-input"
+                rows={5}
+                placeholder="记下你的想法、阅读摘录或待办事项..."
+                value={inboxText}
+                onChange={(e) => setInboxText(e.target.value)}
+                style={{ resize: 'vertical', marginBottom: 12, background: 'var(--bg-card)' }}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <span style={{ fontSize: 12.5, color: 'var(--success-text)', fontWeight: 500 }}>
+                  {inboxNotice}
+                </span>
+                <button type="submit" className="btn btn-primary" disabled={!inboxText.trim()}>
+                  <Send size={14} />
+                  写入 Inbox.md
+                </button>
+              </div>
+            </form>
           </div>
 
-          <form
-            onSubmit={handleSubmitInbox}
-            style={{
-              padding: 16,
-              borderRadius: 12,
-              background: 'var(--bg-subtle)',
-              border: '1px solid var(--border-subtle)',
-              marginBottom: 22,
-            }}
-          >
-            <textarea
-              className="form-input"
-              rows={3}
-              placeholder="记下你的想法、阅读摘录或待办事项..."
-              value={inboxText}
-              onChange={(e) => setInboxText(e.target.value)}
-              style={{ resize: 'vertical', marginBottom: 10, background: 'var(--bg-card)' }}
-            />
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-              <span style={{ fontSize: 12.5, color: 'var(--success-text)', fontWeight: 500 }}>
-                {inboxNotice}
-              </span>
-              <button type="submit" className="btn btn-primary" disabled={!inboxText.trim()}>
-                <Send size={14} />
-                写入 Inbox.md
-              </button>
-            </div>
-          </form>
-
-          <div
-            style={{
-              padding: 18,
-              borderRadius: 12,
-              border: '1px solid var(--border-subtle)',
-              background: 'var(--bg-card)',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <div className="inbox-stream-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
               <span className="section-caption">Inbox.md 实时记录流</span>
               <button
                 type="button"
@@ -1039,6 +1027,7 @@ export const App: React.FC = () => {
             <MarkdownView
               content={inboxContent || '暂无收件箱记录'}
               theme={theme}
+              hideLeadingTitle="Inbox 灵感收件箱"
               onOpenWikiLink={handleOpenWikiLink}
             />
           </div>

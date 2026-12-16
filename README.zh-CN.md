@@ -53,9 +53,15 @@
 | :---: | :---: |
 | ![桌面端浅色](./docs/images/desktop-light.png) | ![桌面端深色](./docs/images/desktop-dark.png) |
 
-| Agent PR Diff 审阅台 | 移动端 PWA（`390×844` 零横向溢出） |
-| :---: | :---: |
-| ![PR Diff 审阅台](./docs/images/pr-diff-review.png) | ![移动端视图](./docs/images/mobile-pwa.png) |
+### Agent PR Diff 审阅台（`1440×900` 主从双栏 + 智能折叠）
+
+![PR Diff 审阅台](./docs/images/pr-diff-review.png)
+
+### 移动端 PWA（`390×844` 零横向溢出）
+
+<p align="center">
+  <img src="./docs/images/mobile-pwa.png" alt="移动端视图" width="320" />
+</p>
 
 ---
 
