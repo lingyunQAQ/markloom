@@ -34,10 +34,24 @@ import {
   Sun,
   Trash2,
   Users,
+  Wifi,
 } from 'lucide-react';
-import { api, ApiError, getSavedToken, setSavedToken } from './api';
+import {
+  api,
+  ApiError,
+  flushOfflineIdeas,
+  getOfflineIdeas,
+  getRuntimeConnectionMode,
+  getSavedServerUrl,
+  getSavedToken,
+  isCapacitorNative,
+  setRuntimeConnectionMode,
+  setSavedServerUrl,
+  setSavedToken,
+} from './api';
 import { AgentModal } from './components/AgentModal';
 import { AuthModal } from './components/AuthModal';
+import { ConnectionModal } from './components/ConnectionModal';
 import { CreateNoteModal } from './components/CreateNoteModal';
 import { HistoryPane } from './components/HistoryPane';
 import { MarkdownView } from './components/MarkdownView';
@@ -54,8 +68,10 @@ import type {
   NoteDetail,
   NoteMeta,
   PublicUser,
+  RuntimeConnectionMode,
   SearchHit,
   ServerDeployMode,
+  SyncStatusInfo,
   TreeNode,
   WorkspaceSummary,
 } from './types';
@@ -212,6 +228,14 @@ export const App: React.FC = () => {
   const [proposals, setProposals] = useState<ChangeProposal[]>([]);
   const [dismissedBannerIds, setDismissedBannerIds] = useState<Record<string, boolean>>({});
   const [syncConfig, setSyncConfig] = useState<MaskedSyncConfig | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusInfo | null>(null);
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeConnectionMode>(() =>
+    getRuntimeConnectionMode()
+  );
+  const [remoteServerUrl, setRemoteServerUrl] = useState<string>(() => getSavedServerUrl());
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  const [offlineIdeasCount, setOfflineIdeasCount] = useState<number>(() => getOfflineIdeas().length);
+  const isNativeApp = isCapacitorNative();
 
   // 全局随手一记（先丢后认领，支持热冷游标分页）
   const [ideas, setIdeas] = useState<InboxIdea[]>([]);
@@ -335,7 +359,7 @@ export const App: React.FC = () => {
       preferredPath?: string,
       historyFilter: 'all' | CommitAuthorType = historyFilterType
     ) => {
-      const [notesRes, propRes, historyRes, syncRes] = await Promise.all([
+      const [notesRes, propRes, historyRes, syncRes, syncStatusRes] = await Promise.all([
         api.listNotes({ workspaceId: wid, q: searchQuery || undefined, tag: activeTag || undefined }),
         api.listProposals(undefined, wid),
         api.listHistory({
@@ -344,6 +368,7 @@ export const App: React.FC = () => {
           authorType: historyFilter === 'all' ? undefined : historyFilter,
         }),
         api.getSyncConfig(wid).catch(() => null),
+        api.getSyncStatus(wid).catch(() => null),
       ]);
 
       setNotes(notesRes.notes);
@@ -360,6 +385,11 @@ export const App: React.FC = () => {
         setSyncConfig(syncRes.config);
       } else {
         setSyncConfig(null);
+      }
+      if (syncStatusRes) {
+        setSyncStatus(syncStatusRes.status);
+      } else {
+        setSyncStatus(null);
       }
 
       const target =
@@ -509,6 +539,62 @@ export const App: React.FC = () => {
     refreshAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const syncOfflineQueue = useCallback(async () => {
+    if (runtimeMode === 'standalone') return 0;
+    const flushed = await flushOfflineIdeas();
+    setOfflineIdeasCount(getOfflineIdeas().length);
+    if (flushed > 0) {
+      await refreshIdeas().catch(() => {});
+      showToast(`已自动补传 ${flushed} 条离线随手一记`);
+    }
+    return flushed;
+  }, [refreshIdeas, runtimeMode, showToast]);
+
+  useEffect(() => {
+    void syncOfflineQueue();
+    const onOnline = () => {
+      void syncOfflineQueue();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [syncOfflineQueue]);
+
+  // 定时自动拉取云端增量变更（若已配置云同步且间隔 > 0）
+  useEffect(() => {
+    if (
+      !activeWorkspaceId ||
+      !syncConfig ||
+      syncConfig.provider === 'none' ||
+      !syncConfig.autoSyncIntervalSec ||
+      syncConfig.autoSyncIntervalSec <= 0
+    ) {
+      return;
+    }
+    const intervalMs = Math.max(syncConfig.autoSyncIntervalSec * 1000, 15000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      api
+        .runSync(activeWorkspaceId)
+        .then(async (res) => {
+          const statusRes = await api.getSyncStatus(activeWorkspaceId).catch(() => null);
+          if (statusRes) setSyncStatus(statusRes.status);
+          if (
+            !dirty &&
+            (res.report.downloaded.length > 0 || res.report.deletedLocal.length > 0)
+          ) {
+            await loadWorkspaceData(activeWorkspaceId, activePath);
+          }
+        })
+        .catch(() => {
+          api
+            .getSyncStatus(activeWorkspaceId)
+            .then((s) => setSyncStatus(s.status))
+            .catch(() => {});
+        });
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [activePath, activeWorkspaceId, dirty, loadWorkspaceData, syncConfig]);
 
   // 搜索与标签防抖刷新
   useEffect(() => {
@@ -775,16 +861,21 @@ export const App: React.FC = () => {
     showToast('已生成待审阅变更提案');
   };
 
-  // 全局随手一记（无需选项目直接丢）
+  // 全局随手一记（无需选项目直接丢，断网自动离线暂存）
   const handleAddIdea = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!inboxText.trim()) return;
     try {
-      await api.addIdea(inboxText.trim(), isMobile ? 'mobile' : 'web');
+      const res = await api.addIdea(inboxText.trim(), isMobile ? 'mobile' : 'web');
       setInboxText('');
-      setInboxNotice('已丢入全局灵感池（稍后开工时再认领）');
-      setTimeout(() => setInboxNotice(''), 2600);
-      await refreshIdeas();
+      if (res.queuedOffline) {
+        setOfflineIdeasCount(getOfflineIdeas().length);
+        setInboxNotice('当前无网络，已离线暂存本机，联网后将自动上传到服务器');
+      } else {
+        setInboxNotice('已丢入全局灵感池（稍后开工时再认领）');
+        await refreshIdeas();
+      }
+      setTimeout(() => setInboxNotice(''), 2800);
     } catch (err) {
       handleApiError(err);
     }
@@ -1045,6 +1136,22 @@ export const App: React.FC = () => {
               <Bot size={16} />
               <span className="nav-item-label">MCP 接入</span>
             </span>
+          </button>
+
+          <button type="button" className="nav-item" onClick={() => setConnectionOpen(true)}>
+            <span className="nav-item-left">
+              <Wifi size={16} />
+              <span className="nav-item-label">
+                {runtimeMode === 'standalone'
+                  ? '独立本地 · 云盘直连'
+                  : runtimeMode === 'remote-server'
+                    ? '连接远程服务器'
+                    : '运行模式与连接'}
+              </span>
+            </span>
+            {offlineIdeasCount > 0 && (
+              <span className="pill-badge pill-badge-warn">{offlineIdeasCount} 离线</span>
+            )}
           </button>
         </nav>
       )}
@@ -1911,6 +2018,14 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="btn btn-ghost btn-icon"
+              title="运行模式与服务器连接"
+              onClick={() => setConnectionOpen(true)}
+            >
+              <Wifi size={15} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
               title="云同步设置"
               onClick={() => setSyncOpen(true)}
             >
@@ -2069,11 +2184,47 @@ export const App: React.FC = () => {
         workspaceId={activeWorkspaceId}
         workspaceName={activeWorkspace?.name ?? '当前项目'}
         serverMode={deployMode === 'server'}
+        standaloneMode={runtimeMode === 'standalone'}
+        syncStatus={syncStatus}
         onClose={() => setSyncOpen(false)}
         onSyncCompleted={() =>
           activeWorkspaceId ? loadWorkspaceData(activeWorkspaceId, activePath) : Promise.resolve()
         }
         onConfigUpdated={(cfg) => setSyncConfig(cfg)}
+      />
+
+      <ConnectionModal
+        open={connectionOpen}
+        onClose={() => setConnectionOpen(false)}
+        mode={runtimeMode}
+        serverUrl={remoteServerUrl}
+        savedToken={getSavedToken()}
+        offlineCount={offlineIdeasCount}
+        isNativeApp={isNativeApp}
+        onApplyConnection={async (nextMode, nextServerUrl, nextToken) => {
+          setRuntimeConnectionMode(nextMode);
+          setRuntimeMode(nextMode);
+          setSavedServerUrl(nextMode === 'remote-server' ? nextServerUrl : remoteServerUrl);
+          if (nextMode === 'remote-server') {
+            setRemoteServerUrl(nextServerUrl.trim().replace(/\/+$/, ''));
+          }
+          setSavedToken(nextToken);
+          setTokenInput(nextToken);
+          localStorage.removeItem(ACTIVE_WORKSPACE_KEY);
+          setActiveWorkspaceId('');
+          await refreshAll();
+          if (nextMode !== 'standalone') {
+            await syncOfflineQueue();
+          }
+          showToast(
+            nextMode === 'standalone'
+              ? '已切换到独立本地 + 云盘直连模式'
+              : nextMode === 'remote-server'
+                ? '已连接到远程 MarkLoom 服务器'
+                : '已切换到当前主机直连模式'
+          );
+        }}
+        onFlushOfflineIdeas={syncOfflineQueue}
       />
 
       <AgentModal

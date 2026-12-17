@@ -161,10 +161,21 @@ export interface ConflictInfo {
   diff: LineDiffSummary;
 }
 
+export type RuntimeConnectionMode = 'same-origin' | 'remote-server' | 'standalone';
+
+export interface SyncStatusInfo {
+  syncing: boolean;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  lastSummary: string | null;
+}
+
 export type SyncProviderKind = 'none' | 'jianguoyun' | 'webdav' | 'aliyunpan';
 
 export interface MaskedSyncConfig {
   provider: SyncProviderKind;
+  autoSyncOnSave: boolean;
+  autoSyncIntervalSec: number;
   jianguoyun: {
     endpoint: string;
     username: string;

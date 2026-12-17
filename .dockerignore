@@ -10,3 +10,6 @@ dist
 **/.markloom-hub
 *.log
 docs/images
+release-dist
+scripts/.sea-build
+android

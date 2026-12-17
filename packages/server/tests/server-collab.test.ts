@@ -400,4 +400,71 @@ describe('MarkLoom Server Collaboration & Multi-Agent MCP', () => {
     expect(authImg.headers.get('content-type')).toBe('image/png');
     expect(authImg.headers.get('x-content-type-options')).toBe('nosniff');
   });
+
+  it('persists autoSyncOnSave / autoSyncIntervalSec, reports /sync/status, and serves embeddedWebAssets in SEA mode', async () => {
+    const wsRoot = path.join(tmpRoot, 'sea-workspaces');
+    await fs.mkdir(path.join(wsRoot, 'demo-proj'), { recursive: true });
+    await fs.writeFile(path.join(wsRoot, 'demo-proj', 'README.md'), '# SEA Demo\n', 'utf-8');
+
+    const htmlContent = '<!doctype html><html><body><div id="root">MarkLoom</div></body></html>';
+    const app = createMarkLoomApp({
+      mode: 'local',
+      workspacesDir: wsRoot,
+      isSea: true,
+      embeddedWebAssets: {
+        '/index.html': {
+          mime: 'text/html; charset=utf-8',
+          base64: Buffer.from(htmlContent, 'utf-8').toString('base64'),
+        },
+      },
+    });
+
+    // 1. 保存并验证 autoSyncOnSave / autoSyncIntervalSec 字段
+    const saveCfgRes = await app.request('/api/w/demo-proj/sync/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'jianguoyun',
+        autoSyncOnSave: false,
+        autoSyncIntervalSec: 300,
+        jianguoyun: {
+          username: 'user@example.com',
+          remoteDir: 'MarkLoom',
+        },
+      }),
+    });
+    expect(saveCfgRes.status).toBe(200);
+    const savedCfg = await saveCfgRes.json();
+    expect(savedCfg.config.provider).toBe('jianguoyun');
+    expect(savedCfg.config.autoSyncOnSave).toBe(false);
+    expect(savedCfg.config.autoSyncIntervalSec).toBe(300);
+
+    // 2. GET /sync/status 返回标准状态结构
+    const statusRes = await app.request('/api/w/demo-proj/sync/status');
+    expect(statusRes.status).toBe(200);
+    const statusBody = await statusRes.json();
+    expect(statusBody.status).toMatchObject({
+      syncing: false,
+      lastSyncAt: null,
+      lastError: null,
+      lastSummary: null,
+    });
+
+    // 3. 验证内嵌前端 HTML 与 SPA 回退路由
+    const indexRes = await app.request('/');
+    expect(indexRes.status).toBe(200);
+    expect(await indexRes.text()).toContain('<div id="root">MarkLoom</div>');
+
+    const spaFallbackRes = await app.request('/workspace/demo-proj/note');
+    expect(spaFallbackRes.status).toBe(200);
+    expect(await spaFallbackRes.text()).toContain('MarkLoom');
+
+    // 4. SEA 模式下 /api/mcp/snippet 使用可执行文件路径而非 cli.js
+    const snippetRes = await app.request('/api/mcp/snippet?workspace=demo-proj');
+    expect(snippetRes.status).toBe(200);
+    const snippetBody = await snippetRes.json();
+    expect(snippetBody.snippet.mcpServers.markloom.command).toBe(process.execPath);
+    expect(snippetBody.snippet.mcpServers.markloom.args[0]).toBe('mcp');
+    expect(snippetBody.snippet.mcpServers.markloom.args).toContain('--workspaces');
+  });
 });

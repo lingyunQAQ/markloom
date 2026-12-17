@@ -1,6 +1,6 @@
 {
   "name": "markloom-monorepo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -8,13 +8,20 @@
     "dev": "pnpm --filter @markloom/server dev",
     "dev:web": "pnpm --filter @markloom/web dev",
     "build": "pnpm --filter @markloom/core build && pnpm --filter @markloom/server build && pnpm --filter @markloom/web build",
+    "build:win-exe": "node scripts/build-win-exe.mjs",
+    "build:android-apk": "node scripts/build-android-apk.mjs",
     "typecheck": "pnpm --filter @markloom/core build && pnpm --filter @markloom/core typecheck && pnpm --filter @markloom/server typecheck && pnpm --filter @markloom/web typecheck",
     "test": "vitest run",
     "start": "node packages/server/dist/cli.js serve --vault ./demo-vault",
     "mcp": "node packages/server/dist/cli.js mcp --vault ./demo-vault"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
     "@types/node": "^22.13.10",
+    "esbuild": "^0.28.2",
+    "postject": "1.0.0-alpha.6",
     "typescript": "^5.8.2",
     "vitest": "^3.0.8"
   }

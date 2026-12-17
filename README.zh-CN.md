@@ -53,7 +53,7 @@
 - **多 Agent 策略自由切换**：每个项目可独立切换 **「放手直写 · 自动提交」**（Agent 改完自动生成带身份徽章的提交节点，人随时按历史图回滚）或 **「PR 审阅保护」**（生成提案进审阅台人工合并）。
 - **全局先丢后认领「随手一记」**：跨项目全局灵感池，手机或电脑上无需先选项目目录直接丢想法，准备开工时再一键认领到目标项目（追加到 `Inbox.md` 或直接立项建新 `.md` 文档）或直接删除。
 - **本地优先、零厂商锁定**：纯文本 `.md` 存储，原生支持 YAML Frontmatter、双链 `[[WikiLink]]` 与反向链接、关键词与标签检索、文章大纲 TOC 平滑跳转。
-- **Manifest 三向增量同步**：不依赖递归遍历云盘目录（彻底规避阿里云盘 OpenAPI `429` 频控与传统 WebDAV 目录卡顿），通过 `.markloom-manifest.json` 哈希索引仅同步真正修改过的文件。
+- **Manifest 三向增量同步与全端自动同步**：不依赖递归遍历云盘目录（彻底规避阿里云盘 OpenAPI `429` 频控与传统 WebDAV 目录卡顿），通过 `.markloom-manifest.json` 哈希索引仅同步真正修改过的文件；支持**保存/移动/认领后自动触发增量同步（防抖 2 秒）**与**可调定时后台拉取**。
   - **并发冲突零丢数据**：两端同时编辑同一篇笔记时，保留本地版本并将远端版本另存为 `*.conflict-remote-YYYYMMDD-HHMMSS.md`。
   - **凭证本地严格隔离**：账号密码与 Token 仅存于 `<vault>/.markloom/sync-config.local.json`，同步引擎强制忽略 `.markloom/`，接口层全量脱敏。
 - **Agent PR 式审阅工作台**：Agent 通过 stdio MCP 调用 `propose_edit` 提交整篇或按标题局部 Patch 提案，保存在 `.markloom/proposals/`。用户可在文档顶部内嵌横幅、PR Diff 审阅台或手机端一键批准或拒绝。
@@ -134,7 +134,16 @@ markloom/
 
 ## 快速开始
 
-### 方式一：Docker Compose 一键启动（推荐）
+### 方式零：GitHub Releases 一键下载（非开发者小白直接用）
+
+无需安装 Node.js、pnpm 或 Android Studio，直接前往 [Releases 页面](https://github.com/lingyunQAQ/markloom/releases) 下载安装：
+
+- **Windows 电脑端 (`MarkLoom-win-x64.exe`)**：单文件绿色便携版，双击运行自动在同目录创建 `workspaces/` 与示例项目并打开浏览器，同时输出手机局域网访问地址。
+- **Android 手机端 (`MarkLoom-android.apk`)**：安装即可使用，支持 **双运行模式** ——
+  1. **手机独立本地 + 云盘直连（无需连电脑/同一 Wi-Fi）**：随时本地写作与「随手一记」，配置坚果云 / WebDAV 后保存即自动三向增量同步，并支持后台定时拉取；
+  2. **连接电脑 / 自建团队服务器**：输入桌面端局域网 IP 或公网团队地址实时协同，断网期间记录的「随手一记」在重新联网后自动补传。
+
+### 方式一：Docker Compose 一键启动（推荐服务器部署）
 
 ```bash
 git clone https://github.com/lingyunQAQ/markloom.git

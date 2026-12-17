@@ -4,6 +4,8 @@ import type { MaskedSyncConfig, SyncConfig } from './types.js';
 
 export const DEFAULT_SYNC_CONFIG: SyncConfig = {
   provider: 'none',
+  autoSyncOnSave: true,
+  autoSyncIntervalSec: 60,
   jianguoyun: {
     endpoint: 'https://dav.jianguoyun.com/dav/',
     username: '',
@@ -39,6 +41,14 @@ export async function loadSyncConfig(vaultRoot: string): Promise<SyncConfig> {
     const parsed = JSON.parse(raw) as Partial<SyncConfig>;
     return {
       provider: parsed.provider ?? 'none',
+      autoSyncOnSave:
+        typeof parsed.autoSyncOnSave === 'boolean'
+          ? parsed.autoSyncOnSave
+          : DEFAULT_SYNC_CONFIG.autoSyncOnSave,
+      autoSyncIntervalSec:
+        typeof parsed.autoSyncIntervalSec === 'number' && parsed.autoSyncIntervalSec >= 0
+          ? Math.floor(parsed.autoSyncIntervalSec)
+          : DEFAULT_SYNC_CONFIG.autoSyncIntervalSec,
       jianguoyun: { ...DEFAULT_SYNC_CONFIG.jianguoyun, ...parsed.jianguoyun },
       webdav: { ...DEFAULT_SYNC_CONFIG.webdav, ...parsed.webdav },
       aliyunpan: { ...DEFAULT_SYNC_CONFIG.aliyunpan, ...parsed.aliyunpan },
@@ -59,6 +69,14 @@ export async function saveSyncConfig(
 
   const next: SyncConfig = {
     provider: patch.provider ?? current.provider,
+    autoSyncOnSave:
+      typeof patch.autoSyncOnSave === 'boolean'
+        ? patch.autoSyncOnSave
+        : current.autoSyncOnSave,
+    autoSyncIntervalSec:
+      typeof patch.autoSyncIntervalSec === 'number' && patch.autoSyncIntervalSec >= 0
+        ? Math.floor(patch.autoSyncIntervalSec)
+        : current.autoSyncIntervalSec,
     jianguoyun: {
       endpoint: patch.jianguoyun?.endpoint ?? current.jianguoyun.endpoint,
       username: patch.jianguoyun?.username ?? current.jianguoyun.username,
@@ -110,6 +128,8 @@ export async function saveSyncConfig(
 export function maskSyncConfig(config: SyncConfig): MaskedSyncConfig {
   return {
     provider: config.provider,
+    autoSyncOnSave: config.autoSyncOnSave,
+    autoSyncIntervalSec: config.autoSyncIntervalSec,
     jianguoyun: {
       endpoint: config.jianguoyun.endpoint,
       username: config.jianguoyun.username,

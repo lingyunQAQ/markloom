@@ -1,0 +1,158 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v0.3.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-exe:
+    name: Build Windows x64 Portable EXE
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages & web bundle
+        run: pnpm build
+
+      - name: Build & smoke-test MarkLoom-win-x64.exe
+        run: node scripts/build-win-exe.mjs
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: markloom-win-x64
+          path: release-dist/MarkLoom-win-x64.exe
+          if-no-files-found: error
+
+  build-android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare Android SDK licenses & platform
+        run: |
+          SDK_MANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MANAGER" ]; then
+            SDK_MANAGER=$(find "$ANDROID_HOME" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDK_MANAGER" "platforms;android-37" "build-tools;35.0.0" || true
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages & web bundle
+        run: pnpm build
+
+      - name: Build MarkLoom-android.apk
+        run: node scripts/build-android-apk.mjs
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: markloom-android-apk
+          path: release-dist/MarkLoom-android.apk
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows-exe, build-android-apk]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Prepare release files & SHA256SUMS
+        run: |
+          mkdir -p dist-upload
+          cp release-artifacts/markloom-win-x64/MarkLoom-win-x64.exe dist-upload/
+          cp release-artifacts/markloom-android-apk/MarkLoom-android.apk dist-upload/
+          cd dist-upload
+          sha256sum MarkLoom-win-x64.exe MarkLoom-android.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Resolve tag name
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "tag=${{ github.event.inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          cat << 'EOF' > release-notes.md
+          ## MarkLoom 跨端一键安装版
+
+          面向非开发者小白用户直接开箱使用，无需配置 Node.js / pnpm / Android 开发环境：
+
+          - **Windows 电脑端 (`MarkLoom-win-x64.exe`)**：单文件绿色便携版，双击即可运行并在浏览器打开工作台；首次运行自动在同目录创建 `workspaces/` 并释放示例项目，同时输出局域网访问地址。
+          - **Android 手机端 (`MarkLoom-android.apk`)**：安装即用，支持 **双运行模式**：
+            1. **手机独立本地 + 云盘直连**：外出不连电脑也可本地记录「随手一记」与写作，配置坚果云 / WebDAV 后保存即自动三向增量同步，并支持后台定时拉取；
+            2. **连接电脑 / 自建团队服务器**：填入桌面端局域网地址或团队服务器地址，断网期间写的「随手一记」恢复连接后自动补传。
+
+          校验文件：`SHA256SUMS.txt`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-upload/* --clobber
+          else
+            gh release create "$TAG" dist-upload/* \
+              --title "MarkLoom $TAG" \
+              --notes-file release-notes.md
+          fi

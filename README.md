@@ -53,7 +53,7 @@
 - **Per-Workspace Agent Policy**: Toggle freely between **Auto-Commit** (agents write directly and append commits to the linear timeline) and **PR Review** (agents stage line-level diff proposals for approval).
 - **Zero-Friction Global Idea Pool**: Capture thoughts from mobile or desktop without picking a project folder first; later claim ideas directly into a workspace (`Inbox.md` or a new note) or discard them.
 - **Local-First & Zero Lock-In**: Every note stays as standard UTF-8 Markdown with YAML frontmatter, `[[WikiLinks]]`, backlinks, full-text/tag search, and table of contents.
-- **Manifest 3-Way Incremental Sync**: Instead of recursively listing remote folders (which triggers `429 Too Many Requests` rate limits on AliyunPan and slows down WebDAV), MarkLoom tracks file SHA-256 hashes in `.markloom-manifest.json` and only transfers changed notes.
+- **Manifest 3-Way Incremental & Auto Sync**: Instead of recursively listing remote folders (which triggers `429 Too Many Requests` rate limits on AliyunPan and slows down WebDAV), MarkLoom tracks file SHA-256 hashes in `.markloom-manifest.json` and only transfers changed notes—complete with **auto-sync on save/move/claim** and configurable periodic background pull.
   - **Conflict Safety**: Concurrent edits on two devices never overwrite data—MarkLoom keeps your local copy and saves the remote version as `*.conflict-remote-YYYYMMDD-HHMMSS.md`.
   - **Credential Isolation**: Secrets live strictly inside `<vault>/.markloom/sync-config.local.json` (excluded from sync and masked in all API responses).
 - **Agent-Native PR Review**: Agents call `propose_edit` over stdio MCP to create line-level diff proposals stored in `.markloom/proposals/`. Review and approve/reject from the inline document banner, the dedicated PR Diff workbench, or your phone.
@@ -134,7 +134,16 @@ markloom/
 
 ## Quick Start
 
-### Option 1: Docker Compose (Recommended)
+### Option 0: Prebuilt Releases (Zero Setup for Non-Developers)
+
+Download ready-to-run installers directly from [GitHub Releases](https://github.com/lingyunQAQ/markloom/releases) — no Node.js, pnpm, or Android Studio needed:
+
+- **Windows Portable App (`MarkLoom-win-x64.exe`)**: Single-file executable. Double-click to initialize a `./workspaces` directory with a sample project, open the browser UI automatically, and print LAN URLs for mobile access.
+- **Android APK (`MarkLoom-android.apk`)**: Install and run in **two modes** —
+  1. **Standalone Mobile + Direct Cloud Sync (no computer or LAN needed)**: Write notes and capture global ideas anywhere; once configured with Jianguoyun / WebDAV, saves trigger automatic 3-way incremental sync plus background periodic pulls.
+  2. **Remote Desktop / Team Server Mode**: Connect over LAN or public HTTPS URL for live team collaboration, with automatic offline queue capture & flush for quick ideas.
+
+### Option 1: Docker Compose (Recommended for Self-Hosting)
 
 ```bash
 git clone https://github.com/lingyunQAQ/markloom.git

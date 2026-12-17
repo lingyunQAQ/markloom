@@ -31,12 +31,26 @@ import { claimIdeaIntoWorkspace } from './collab-helpers.js';
 
 export type ServerDeployMode = 'local' | 'server';
 
+export interface EmbeddedWebAsset {
+  mime: string;
+  base64: string;
+}
+
+export interface SyncStatusInfo {
+  syncing: boolean;
+  lastSyncAt: string | null;
+  lastError: string | null;
+  lastSummary: string | null;
+}
+
 export interface CreateAppOptions {
   mode?: ServerDeployMode;
   vaultDir?: string;
   workspacesDir?: string;
   hubDataDir?: string;
   webDistDir?: string;
+  embeddedWebAssets?: Record<string, EmbeddedWebAsset>;
+  isSea?: boolean;
   accessToken?: string;
   workspaceManager?: WorkspaceManager;
 }
@@ -145,6 +159,97 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
   const globalInbox = new GlobalInboxStore(manager.hubDataDir);
   const app = new Hono<AppBindings>();
 
+  // 按工作区防抖调度自动云同步，写操作后静默增量同步且不阻塞主请求
+  const syncStates = new Map<string, SyncStatusInfo>();
+  const syncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const syncDirty = new Map<string, boolean>();
+  const syncInFlight = new Set<string>();
+
+  const getSyncStatus = (wid: string): SyncStatusInfo =>
+    syncStates.get(wid) ?? {
+      syncing: false,
+      lastSyncAt: null,
+      lastError: null,
+      lastSummary: null,
+    };
+
+  const executeWorkspaceSync = async (
+    services: WorkspaceServices,
+    actor: CommitActor
+  ) => {
+    const wid = services.meta.id;
+    syncInFlight.add(wid);
+    const prev = getSyncStatus(wid);
+    syncStates.set(wid, { ...prev, syncing: true, lastError: null });
+    try {
+      const cfg = await loadSyncConfig(services.vault.rootDir);
+      const adapter = createAdapterFromConfig(services.vault.rootDir, cfg);
+      const engine = new SyncEngine(services.vault.rootDir, adapter);
+      const report = await engine.sync();
+
+      if (report.downloaded.length > 0 || report.deletedLocal.length > 0) {
+        await services.history.archiveExternalChanges({
+          actor,
+          source: 'sync',
+          message: `云同步更新（下载 ${report.downloaded.length} 篇，本地删除 ${report.deletedLocal.length} 篇）`,
+        });
+      }
+
+      const summary =
+        report.errors.length > 0
+          ? `同步异常：${report.errors[0]}`
+          : `上传 ${report.uploaded.length} · 下载 ${report.downloaded.length} · 冲突 ${report.conflicts.length}`;
+      syncStates.set(wid, {
+        syncing: false,
+        lastSyncAt: report.finishedAt,
+        lastError: report.errors[0] ?? null,
+        lastSummary: summary,
+      });
+      return report;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      syncStates.set(wid, {
+        syncing: false,
+        lastSyncAt: prev.lastSyncAt,
+        lastError: msg,
+        lastSummary: prev.lastSummary,
+      });
+      throw err;
+    } finally {
+      syncInFlight.delete(wid);
+      if (syncDirty.get(wid)) {
+        syncDirty.delete(wid);
+        scheduleAutoSync(services, actor);
+      }
+    }
+  };
+
+  const scheduleAutoSync = (services: WorkspaceServices, actor: CommitActor) => {
+    const wid = services.meta.id;
+    const existingTimer = syncTimers.get(wid);
+    if (existingTimer) clearTimeout(existingTimer);
+
+    const timer = setTimeout(() => {
+      syncTimers.delete(wid);
+      void (async () => {
+        try {
+          const cfg = await loadSyncConfig(services.vault.rootDir);
+          if (cfg.provider === 'none' || !cfg.autoSyncOnSave) return;
+          if (syncInFlight.has(wid)) {
+            syncDirty.set(wid, true);
+            return;
+          }
+          await executeWorkspaceSync(services, actor);
+        } catch {
+          // 错误已记录到 syncStates，供前端 /sync/status 展示
+        }
+      })();
+    }, 2500);
+    // 不阻止测试/CLI 进程正常退出
+    timer.unref?.();
+    syncTimers.set(wid, timer);
+  };
+
   let readyPromise: Promise<void> | null = null;
   const ensureReady = (): Promise<void> => {
     if (!readyPromise) {
@@ -245,7 +350,7 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
     return c.json({
       ok: true,
       name: 'MarkLoom',
-      version: '0.2.0',
+      version: '0.3.0',
       mode,
       isSingleVaultMode: manager.isSingleVaultMode,
       vaultName: defaultServices?.meta.name ?? 'MarkLoom',
@@ -369,14 +474,16 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
       }
     }
 
+    const actor = resolveActor(c, mode);
     const result = await claimIdeaIntoWorkspace({
       ideaId: id,
       target,
       globalInbox,
-      actor: resolveActor(c, mode),
+      actor,
       mode: body.mode,
       notePath: body.notePath,
     });
+    scheduleAutoSync(target, actor);
     return c.json(result);
   });
 
@@ -463,7 +570,7 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
     const services = manager.getWorkspaceServices(wid || undefined);
     const cliDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'cli.js');
 
-    const args = [cliDist, 'mcp'];
+    const args = options.isSea ? ['mcp'] : [cliDist, 'mcp'];
     if (!manager.isSingleVaultMode) {
       args.push('--workspaces', manager.workspacesRoot);
     } else {
@@ -476,7 +583,7 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
     const mcpSnippet = {
       mcpServers: {
         [agentName ? `markloom-${agentName}` : 'markloom']: {
-          command: 'node',
+          command: options.isSea ? process.execPath : 'node',
           args,
         },
       },
@@ -593,6 +700,7 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
       );
     }
 
+    scheduleAutoSync(services, actor);
     return c.json({ meta: result.meta, commit: result.commit });
   });
 
@@ -621,6 +729,7 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
       return { deleted, commit };
     });
 
+    scheduleAutoSync(services, actor);
     return c.json(res);
   });
 
@@ -646,6 +755,7 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
       return { ...moved, commit };
     });
 
+    scheduleAutoSync(services, actor);
     return c.json(result);
   });
 
@@ -708,10 +818,9 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
       });
       return { meta, commit };
     });
+    scheduleAutoSync(services, actor);
     return c.json(res);
   });
-
-  // Agent PR 式变更提案 API
   workspaceApi.get('/proposals', async (c) => {
     const services = resolveWorkspace(c, 'viewer');
     const status = c.req.query('status') as ProposalStatus | undefined;
@@ -790,6 +899,7 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
       return { proposal: approved, commit };
     });
 
+    scheduleAutoSync(services, reviewer);
     return c.json(result);
   });
 
@@ -876,15 +986,21 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
       mode?: 'before' | 'to';
       note?: string;
     };
+    const actor = resolveActor(c, mode);
     const commit = await services.history.rollbackCommit(c.req.param('commitId'), {
       mode: body.mode === 'to' ? 'to' : 'before',
-      actor: resolveActor(c, mode),
+      actor,
       note: body.note,
     });
+    scheduleAutoSync(services, actor);
     return c.json({ commit });
   });
 
   // 多云增量同步（按项目独立配置）
+  workspaceApi.get('/sync/status', (c) => {
+    const services = resolveWorkspace(c, 'viewer');
+    return c.json({ status: getSyncStatus(services.meta.id) });
+  });
   workspaceApi.get('/sync/config', async (c) => {
     const services = resolveWorkspace(c, 'owner');
     const cfg = await loadSyncConfig(services.vault.rootDir);
@@ -912,19 +1028,11 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
 
   workspaceApi.post('/sync/run', async (c) => {
     const services = resolveWorkspace(c, 'owner');
-    const cfg = await loadSyncConfig(services.vault.rootDir);
-    const adapter = createAdapterFromConfig(services.vault.rootDir, cfg);
-    const engine = new SyncEngine(services.vault.rootDir, adapter);
-    const report = await engine.sync();
-
-    if (report.downloaded.length > 0 || report.deletedLocal.length > 0) {
-      await services.history.archiveExternalChanges({
-        actor: resolveActor(c, mode),
-        source: 'sync',
-        message: `云同步更新（下载 ${report.downloaded.length} 篇，本地删除 ${report.deletedLocal.length} 篇）`,
-      });
+    const wid = services.meta.id;
+    if (syncInFlight.has(wid)) {
+      return c.json({ error: '当前项目正在云同步中，请稍候' }, 409);
     }
-
+    const report = await executeWorkspaceSync(services, resolveActor(c, mode));
     return c.json({ report });
   });
 
@@ -974,8 +1082,30 @@ export function createMarkLoomApp(options: CreateAppOptions): Hono<AppBindings> 
   app.route('/api/w/:wid', workspaceApi);
   app.route('/api', workspaceApi);
 
-  // 托管前端静态资源与 SPA Fallback
-  if (options.webDistDir) {
+  // 托管前端静态资源与 SPA Fallback（优先内存内嵌资源以支持单文件 EXE，其次读磁盘 webDistDir）
+  if (options.embeddedWebAssets) {
+    const assets = options.embeddedWebAssets;
+    app.get('*', (c) => {
+      if (c.req.path.startsWith('/api/')) {
+        return c.json({ error: 'API 路由不存在' }, 404);
+      }
+      const reqRel = c.req.path === '/' ? 'index.html' : c.req.path.replace(/^\/+/, '');
+      const hit =
+        assets[reqRel] ??
+        assets[`/${reqRel}`] ??
+        assets['index.html'] ??
+        assets['/index.html'];
+      if (!hit) {
+        return c.text('内嵌 Web 资源缺失', 404);
+      }
+      return new Response(Buffer.from(hit.base64, 'base64'), {
+        status: 200,
+        headers: {
+          'Content-Type': hit.mime,
+        },
+      });
+    });
+  } else if (options.webDistDir) {
     const distRoot = path.resolve(options.webDistDir);
     app.get('*', async (c) => {
       if (c.req.path.startsWith('/api/')) {

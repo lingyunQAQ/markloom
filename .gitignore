@@ -20,3 +20,8 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+
+# Native packaging / release binaries
+release-dist/
+scripts/.sea-build/
+android/

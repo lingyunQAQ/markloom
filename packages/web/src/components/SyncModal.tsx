@@ -2,13 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { Cloud, QrCode, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import { api } from '../api';
-import type { MaskedSyncConfig, SyncProviderKind, SyncReport } from '../types';
+import type {
+  MaskedSyncConfig,
+  SyncProviderKind,
+  SyncReport,
+  SyncStatusInfo,
+} from '../types';
 
 interface SyncModalProps {
   open: boolean;
   workspaceId: string;
   workspaceName: string;
   serverMode?: boolean;
+  standaloneMode?: boolean;
+  syncStatus?: SyncStatusInfo | null;
   onClose: () => void;
   onSyncCompleted: () => Promise<void>;
   onConfigUpdated?: (cfg: MaskedSyncConfig) => void;
@@ -19,12 +26,16 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   workspaceId,
   workspaceName,
   serverMode,
+  standaloneMode,
+  syncStatus,
   onClose,
   onSyncCompleted,
   onConfigUpdated,
 }) => {
   const [config, setConfig] = useState<MaskedSyncConfig | null>(null);
   const [provider, setProvider] = useState<SyncProviderKind>('jianguoyun');
+  const [autoSyncOnSave, setAutoSyncOnSave] = useState(true);
+  const [autoSyncIntervalSec, setAutoSyncIntervalSec] = useState(60);
 
   // 坚果云表单
   const [jgyEndpoint, setJgyEndpoint] = useState('https://dav.jianguoyun.com/dav/');
@@ -58,6 +69,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     const c = res.config;
     setConfig(c);
     setProvider(c.provider === 'none' ? 'jianguoyun' : c.provider);
+    setAutoSyncOnSave(c.autoSyncOnSave ?? true);
+    setAutoSyncIntervalSec(c.autoSyncIntervalSec ?? 60);
     setJgyEndpoint(c.jianguoyun.endpoint || 'https://dav.jianguoyun.com/dav/');
     setJgyUser(c.jianguoyun.username);
     setJgyDir(c.jianguoyun.remoteDir || 'MarkLoom');
@@ -126,6 +139,8 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     try {
       const saved = await api.saveSyncConfig({
         provider,
+        autoSyncOnSave,
+        autoSyncIntervalSec,
         jianguoyun: {
           endpoint: jgyEndpoint,
           username: jgyUser,
@@ -150,7 +165,12 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       setJgyPass('');
       setDavPass('');
       setAliClientSecret('');
-      setStatusMsg({ ok: true, text: '配置已安全保存到本地 .markloom/sync-config.local.json' });
+      setStatusMsg({
+        ok: true,
+        text: standaloneMode
+          ? '同步配置已保存（含自动同步策略）'
+          : '配置已安全保存到本地 .markloom/sync-config.local.json',
+      });
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -232,6 +252,22 @@ export const SyncModal: React.FC<SyncModalProps> = ({
             }}
           >
             当前处于<strong>服务器协同模式</strong>，团队文档已直接在服务端集中保存，无需配置网盘即可多端共享；如需要异地备份，仍可为该项目单独挂载云盘。
+          </div>
+        )}
+
+        {standaloneMode && (
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-muted)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 12.5,
+              color: 'var(--text-muted)',
+              marginBottom: 14,
+            }}
+          >
+            当前处于<strong>手机独立直连模式</strong>，即使电脑未开机也能直接通过 <strong>坚果云 WebDAV / 通用 WebDAV</strong> 与所有设备双向自动同步（阿里云盘 OpenAPI 需连接桌面或团队端使用）。
           </div>
         )}
 
@@ -401,6 +437,52 @@ export const SyncModal: React.FC<SyncModalProps> = ({
 
         <div
           style={{
+            padding: '10px 12px',
+            borderRadius: 10,
+            background: 'var(--bg-muted)',
+            border: '1px solid var(--border-subtle)',
+            marginBottom: 12,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ fontSize: 13, fontWeight: 600 }}>自动同步策略</div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={autoSyncOnSave}
+              onChange={(e) => setAutoSyncOnSave(e.target.checked)}
+            />
+            <span>保存、移动、删除或认领灵感后自动触发增量同步（防抖 2 秒）</span>
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 12.5 }}>
+            <span>定时后台拉取云端更新</span>
+            <select
+              className="form-input"
+              style={{ width: 'auto', minWidth: 140, padding: '4px 8px' }}
+              value={autoSyncIntervalSec}
+              onChange={(e) => setAutoSyncIntervalSec(Number(e.target.value))}
+            >
+              <option value={0}>关闭定时拉取</option>
+              <option value={30}>每 30 秒</option>
+              <option value={60}>每 1 分钟（推荐）</option>
+              <option value={300}>每 5 分钟</option>
+            </select>
+          </div>
+          {syncStatus && (syncStatus.syncing || syncStatus.lastSyncAt || syncStatus.lastError) && (
+            <div style={{ fontSize: 12, color: syncStatus.lastError ? 'var(--danger)' : 'var(--text-soft)' }}>
+              {syncStatus.syncing
+                ? '状态：正在同步...'
+                : syncStatus.lastError
+                  ? `上次失败：${syncStatus.lastError}`
+                  : `最近自动/手动同步：${syncStatus.lastSyncAt ? new Date(syncStatus.lastSyncAt).toLocaleTimeString('zh-CN') : ''} · ${syncStatus.lastSummary ?? '完成'}`}
+            </div>
+          )}
+        </div>
+
+        <div
+          style={{
             display: 'flex',
             alignItems: 'center',
             gap: 6,
@@ -410,7 +492,11 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           }}
         >
           <ShieldCheck size={14} />
-          <span>所有凭证仅保存在本地 <code>.markloom/sync-config.local.json</code>，同步引擎会强制忽略该目录。</span>
+          <span>
+            {standaloneMode
+              ? '同步凭证与云端 Manifest 索引仅保存在本机应用安全沙箱内。'
+              : '所有凭证仅保存在本地 .markloom/sync-config.local.json，同步引擎会强制忽略该目录。'}
+          </span>
         </div>
 
         {statusMsg && (

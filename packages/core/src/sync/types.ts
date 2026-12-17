@@ -20,6 +20,8 @@ export interface AliyunPanSyncConfig {
 
 export interface SyncConfig {
   provider: SyncProviderKind;
+  autoSyncOnSave: boolean;
+  autoSyncIntervalSec: number;
   jianguoyun: WebDavSyncConfig;
   webdav: WebDavSyncConfig;
   aliyunpan: AliyunPanSyncConfig;
@@ -27,6 +29,8 @@ export interface SyncConfig {
 
 export interface MaskedSyncConfig {
   provider: SyncProviderKind;
+  autoSyncOnSave: boolean;
+  autoSyncIntervalSec: number;
   jianguoyun: {
     endpoint: string;
     username: string;
