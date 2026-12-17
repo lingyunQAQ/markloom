@@ -6,6 +6,9 @@ import type { MaskedSyncConfig, SyncProviderKind, SyncReport } from '../types';
 
 interface SyncModalProps {
   open: boolean;
+  workspaceId: string;
+  workspaceName: string;
+  serverMode?: boolean;
   onClose: () => void;
   onSyncCompleted: () => Promise<void>;
   onConfigUpdated?: (cfg: MaskedSyncConfig) => void;
@@ -13,6 +16,9 @@ interface SyncModalProps {
 
 export const SyncModal: React.FC<SyncModalProps> = ({
   open,
+  workspaceId,
+  workspaceName,
+  serverMode,
   onClose,
   onSyncCompleted,
   onConfigUpdated,
@@ -48,7 +54,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
   const [report, setReport] = useState<SyncReport | null>(null);
 
   const loadConfig = async () => {
-    const res = await api.getSyncConfig();
+    const res = await api.getSyncConfig(workspaceId);
     const c = res.config;
     setConfig(c);
     setProvider(c.provider === 'none' ? 'jianguoyun' : c.provider);
@@ -73,7 +79,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
       setQrStatusText('');
       loadConfig().catch((e) => setStatusMsg({ ok: false, text: String(e) }));
     }
-  }, [open]);
+  }, [open, workspaceId]);
 
   // 阿里云盘二维码轮询
   useEffect(() => {
@@ -81,7 +87,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     let cancelled = false;
     const timer = setInterval(async () => {
       try {
-        const res = await api.aliyunPollQr(qrSid);
+        const res = await api.aliyunPollQr(qrSid, workspaceId);
         if (cancelled) return;
         if (res.status === 'WaitLogin') {
           setQrStatusText('请使用阿里云盘 App 扫码...');
@@ -90,7 +96,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         } else if (res.status === 'LoginSuccess' && res.authCode) {
           clearInterval(timer);
           setQrStatusText('授权成功，正在换取令牌...');
-          const exchanged = await api.aliyunExchange(res.authCode);
+          const exchanged = await api.aliyunExchange(res.authCode, workspaceId);
           setConfig(exchanged.config);
           setQrSid('');
           setQrImg('');
@@ -138,7 +144,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
           clientSecret: aliClientSecret,
           remoteDir: aliDir,
         },
-      });
+      }, workspaceId);
       setConfig(saved.config);
       onConfigUpdated?.(saved.config);
       setJgyPass('');
@@ -156,7 +162,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     await handleSave();
     setBusy(true);
     try {
-      const res = await api.testSync();
+      const res = await api.testSync(workspaceId);
       setStatusMsg({ ok: res.ok, text: res.message });
     } catch (err) {
       setStatusMsg({ ok: false, text: err instanceof Error ? err.message : String(err) });
@@ -170,7 +176,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     setBusy(true);
     setReport(null);
     try {
-      const res = await api.runSync();
+      const res = await api.runSync(workspaceId);
       setReport(res.report);
       setStatusMsg({
         ok: res.report.errors.length === 0,
@@ -188,7 +194,7 @@ export const SyncModal: React.FC<SyncModalProps> = ({
     await handleSave();
     setBusy(true);
     try {
-      const qr = await api.aliyunQrCode();
+      const qr = await api.aliyunQrCode(workspaceId);
       const dataUrl = await QRCode.toDataURL(qr.qrCodeUrl, { width: 196, margin: 1 });
       setQrImg(dataUrl);
       setQrSid(qr.sid);
@@ -206,12 +212,28 @@ export const SyncModal: React.FC<SyncModalProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
           <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
             <Cloud size={18} />
-            多云增量同步设置（Manifest 三向同步）
+            多云增量同步（{workspaceName}）
           </h3>
           <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />
           </button>
         </div>
+
+        {serverMode && (
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: 'var(--bg-subtle)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 12.5,
+              color: 'var(--text-muted)',
+              marginBottom: 14,
+            }}
+          >
+            当前处于<strong>服务器协同模式</strong>，团队文档已直接在服务端集中保存，无需配置网盘即可多端共享；如需要异地备份，仍可为该项目单独挂载云盘。
+          </div>
+        )}
 
         <div className="provider-grid">
           <button

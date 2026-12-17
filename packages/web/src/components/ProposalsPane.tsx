@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, ChevronRight, GitPullRequest, Sparkles, X } from 'lucide-react';
-import type { ChangeProposal, DiffLine } from '../types';
+import type { ChangeProposal } from '../types';
+import { buildContextChunks } from '../utils/diff';
 
 interface ProposalsPaneProps {
   proposals: ChangeProposal[];
@@ -21,62 +22,6 @@ const STATUS_LABEL: Record<ChangeProposal['status'], string> = {
   approved: '已合并',
   rejected: '已拒绝',
 };
-
-type DiffChunk =
-  | { kind: 'line'; lineNo: number; line: DiffLine }
-  | { kind: 'collapsed'; hiddenCount: number; startLine: number; endLine: number };
-
-function buildContextChunks(lines: DiffLine[], contextRadius = 3): DiffChunk[] {
-  const changedIndices: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].type !== 'unchanged') {
-      changedIndices.push(i);
-    }
-  }
-
-  // 若无变更行或全文改动极大，直接按行返回
-  if (changedIndices.length === 0 || changedIndices.length === lines.length) {
-    return lines.map((line, i) => ({ kind: 'line', lineNo: i + 1, line }));
-  }
-
-  const visible = new Array<boolean>(lines.length).fill(false);
-  for (const idx of changedIndices) {
-    const start = Math.max(0, idx - contextRadius);
-    const end = Math.min(lines.length - 1, idx + contextRadius);
-    for (let k = start; k <= end; k++) {
-      visible[k] = true;
-    }
-  }
-
-  const chunks: DiffChunk[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    if (visible[i]) {
-      chunks.push({ kind: 'line', lineNo: i + 1, line: lines[i] });
-      i++;
-    } else {
-      const start = i;
-      while (i < lines.length && !visible[i]) {
-        i++;
-      }
-      const hiddenCount = i - start;
-      if (hiddenCount <= 2) {
-        for (let k = start; k < i; k++) {
-          chunks.push({ kind: 'line', lineNo: k + 1, line: lines[k] });
-        }
-      } else {
-        chunks.push({
-          kind: 'collapsed',
-          hiddenCount,
-          startLine: start + 1,
-          endLine: i,
-        });
-      }
-    }
-  }
-
-  return chunks;
-}
 
 export const ProposalsPane: React.FC<ProposalsPaneProps> = ({
   proposals,
@@ -119,14 +64,7 @@ export const ProposalsPane: React.FC<ProposalsPaneProps> = ({
 
   const diffChunks = useMemo(() => {
     if (!activeProposal) return [];
-    if (showFullDiff) {
-      return activeProposal.diff.lines.map((line, i) => ({
-        kind: 'line' as const,
-        lineNo: i + 1,
-        line,
-      }));
-    }
-    return buildContextChunks(activeProposal.diff.lines, 3);
+    return buildContextChunks(activeProposal.diff.lines, showFullDiff, 3);
   }, [activeProposal, showFullDiff]);
 
   const handleAction = async (fn: () => Promise<void>, id: string) => {

@@ -5,18 +5,23 @@ import type { McpSnippetResponse } from '../types';
 
 interface AgentModalProps {
   open: boolean;
+  workspaceId: string;
   onClose: () => void;
 }
 
-export const AgentModal: React.FC<AgentModalProps> = ({ open, onClose }) => {
+export const AgentModal: React.FC<AgentModalProps> = ({ open, workspaceId, onClose }) => {
   const [data, setData] = useState<McpSnippetResponse | null>(null);
+  const [agentName, setAgentName] = useState('');
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (open) {
-      api.getMcpSnippet().then(setData).catch(() => {});
+      api
+        .getMcpSnippet({ workspaceId, agent: agentName.trim() || undefined })
+        .then(setData)
+        .catch(() => {});
     }
-  }, [open]);
+  }, [open, workspaceId, agentName]);
 
   if (!open) return null;
 
@@ -43,8 +48,18 @@ export const AgentModal: React.FC<AgentModalProps> = ({ open, onClose }) => {
         </div>
 
         <p style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 0 }}>
-          将下方配置添加到 <strong>Claude Code / Cursor / Antigravity</strong> 的 MCP 配置中，Agent 即可读写检索笔记并通过 PR 式提案提交修改。
+          将下方配置添加到 <strong>Claude Code / Cursor / Antigravity</strong> 的 MCP 配置中。支持多 Agent 分别配置不同名称，在线性提交图中清晰区分各自改动。
         </p>
+
+        <div className="form-group" style={{ marginBottom: 12 }}>
+          <label>为当前接入的 Agent 命名（可选，便于多 Agent 协同溯源）</label>
+          <input
+            className="form-input"
+            placeholder="例如：claude-architect / cursor-backend"
+            value={agentName}
+            onChange={(e) => setAgentName(e.target.value)}
+          />
+        </div>
 
         <div className="code-card" style={{ marginTop: 0, marginBottom: 16 }}>
           <div className="code-card-head">

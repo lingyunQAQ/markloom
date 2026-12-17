@@ -5,6 +5,7 @@ export interface NoteMeta {
   size: number;
   updatedAt: string;
   wordCount: number;
+  contentHash?: string;
 }
 
 export interface HeadingItem {
@@ -19,6 +20,7 @@ export interface NoteDetail extends NoteMeta {
   headings: HeadingItem[];
   links: string[];
   backlinks: string[];
+  contentHash: string;
 }
 
 export interface TreeNode {
@@ -41,6 +43,12 @@ export interface DiffLine {
   value: string;
 }
 
+export interface LineDiffSummary {
+  lines: DiffLine[];
+  addedCount: number;
+  removedCount: number;
+}
+
 export interface ChangeProposal {
   id: string;
   status: 'pending' | 'approved' | 'rejected';
@@ -48,17 +56,109 @@ export interface ChangeProposal {
   operation: 'create' | 'update' | 'patch_section';
   sectionHeading?: string;
   author: string;
+  authorType?: 'human' | 'agent';
   reason: string;
   originalContent: string;
   proposedContent: string;
-  diff: {
-    lines: DiffLine[];
-    addedCount: number;
-    removedCount: number;
-  };
+  diff: LineDiffSummary;
   createdAt: string;
   resolvedAt?: string;
+  reviewedBy?: string;
+  commitId?: string;
   resolutionNote?: string;
+}
+
+export type ServerDeployMode = 'local' | 'server';
+export type AgentWritePolicy = 'auto_commit' | 'review';
+export type WorkspaceRole = 'owner' | 'editor' | 'viewer';
+
+export interface PublicUser {
+  id: string;
+  username: string;
+  displayName: string;
+  isAdmin: boolean;
+  createdAt: string;
+}
+
+export interface WorkspaceMember {
+  userId: string;
+  username: string;
+  role: WorkspaceRole;
+}
+
+export interface WorkspaceSummary {
+  id: string;
+  name: string;
+  description: string;
+  rootDir: string;
+  agentPolicy: AgentWritePolicy;
+  members: WorkspaceMember[];
+  createdAt: string;
+  updatedAt: string;
+  stats?: {
+    noteCount: number;
+    pendingProposals: number;
+    commitCount: number;
+    externalChanges: number;
+  };
+}
+
+export type CommitAuthorType = 'human' | 'agent' | 'system';
+
+export interface CommitActor {
+  id: string;
+  name: string;
+  type: CommitAuthorType;
+}
+
+export interface CommitFileChange {
+  path: string;
+  action: 'create' | 'update' | 'delete';
+  beforeHash: string | null;
+  afterHash: string | null;
+  addedCount: number;
+  removedCount: number;
+}
+
+export interface DocCommit {
+  id: string;
+  shortId: string;
+  parentId: string | null;
+  message: string;
+  author: CommitActor;
+  reviewedBy?: { id: string; name: string };
+  source: string;
+  proposalId?: string;
+  createdAt: string;
+  changes: CommitFileChange[];
+}
+
+export interface CommitDetail extends DocCommit {
+  fileDiffs: Array<CommitFileChange & { diff: LineDiffSummary }>;
+}
+
+export interface ExternalChangeItem extends CommitFileChange {
+  diff: LineDiffSummary;
+}
+
+export interface InboxIdea {
+  id: string;
+  content: string;
+  author: { id: string; name: string; type: 'human' | 'agent' };
+  source: string;
+  status: 'open' | 'claimed';
+  createdAt: string;
+  claimedAt?: string;
+  claimedBy?: string;
+  claimedWorkspaceId?: string;
+  claimedWorkspaceName?: string;
+  claimedNotePath?: string;
+}
+
+export interface ConflictInfo {
+  currentHash: string | null;
+  latestContent: string;
+  diff: LineDiffSummary;
 }
 
 export type SyncProviderKind = 'none' | 'jianguoyun' | 'webdav' | 'aliyunpan';
@@ -108,6 +208,7 @@ export interface SyncReport {
 
 export interface McpSnippetResponse {
   vaultDir: string;
+  workspacesRoot?: string | null;
   snippet: Record<string, unknown>;
   skills: Array<{
     name: string;

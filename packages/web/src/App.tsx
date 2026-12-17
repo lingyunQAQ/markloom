@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   BookOpen,
   Bot,
+  Check,
   ChevronDown,
   ChevronRight,
   Cloud,
@@ -11,11 +13,15 @@ import {
   Eye,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
+  GitCommitHorizontal,
   GitPullRequest,
+  ImagePlus,
   Inbox,
   Link2,
   ListTree,
+  LogOut,
   Moon,
   PanelRight,
   PenLine,
@@ -23,28 +29,74 @@ import {
   Save,
   Search,
   Send,
+  Settings2,
   Sparkles,
   Sun,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { api, ApiError, getSavedToken, setSavedToken } from './api';
 import { AgentModal } from './components/AgentModal';
+import { AuthModal } from './components/AuthModal';
 import { CreateNoteModal } from './components/CreateNoteModal';
+import { HistoryPane } from './components/HistoryPane';
 import { MarkdownView } from './components/MarkdownView';
 import { ProposalsPane } from './components/ProposalsPane';
 import { SyncModal } from './components/SyncModal';
+import { WorkspaceModal } from './components/WorkspaceModal';
 import type {
   ChangeProposal,
+  CommitAuthorType,
+  ConflictInfo,
+  DocCommit,
+  InboxIdea,
   MaskedSyncConfig,
   NoteDetail,
   NoteMeta,
+  PublicUser,
   SearchHit,
+  ServerDeployMode,
   TreeNode,
+  WorkspaceSummary,
 } from './types';
 
 type ViewMode = 'preview' | 'split' | 'edit';
-type MainTab = 'editor' | 'proposals' | 'inbox';
-type MobileTab = 'notes' | 'view' | 'inbox' | 'proposals';
+type MainTab = 'editor' | 'history' | 'proposals' | 'inbox';
+type MobileTab = 'notes' | 'view' | 'inbox' | 'history' | 'proposals';
+
+const ACTIVE_WORKSPACE_KEY = 'markloom_active_workspace';
+
+interface LocalDraftRecord {
+  content: string;
+  savedAt: number;
+}
+
+function getDraftStorageKey(workspaceId: string, notePath: string): string {
+  return `markloom_draft:${workspaceId}:${notePath}`;
+}
+
+function readLocalDraft(workspaceId: string, notePath: string): LocalDraftRecord | null {
+  if (!workspaceId || !notePath) return null;
+  try {
+    const raw = localStorage.getItem(getDraftStorageKey(workspaceId, notePath));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalDraftRecord>;
+    if (typeof parsed.content === 'string') {
+      return {
+        content: parsed.content,
+        savedAt: typeof parsed.savedAt === 'number' ? parsed.savedAt : Date.now(),
+      };
+    }
+  } catch {
+    // 忽略损坏草稿
+  }
+  return null;
+}
+
+function clearLocalDraft(workspaceId: string, notePath: string): void {
+  if (!workspaceId || !notePath) return;
+  localStorage.removeItem(getDraftStorageKey(workspaceId, notePath));
+}
 
 function useViewportSize(): { width: number; isMobile: boolean } {
   const [width, setWidth] = useState(() =>
@@ -58,13 +110,18 @@ function useViewportSize(): { width: number; isMobile: boolean } {
   return { width, isMobile: width < 768 };
 }
 
-function describeSyncProvider(cfg: MaskedSyncConfig | null): {
+function describeSyncProvider(
+  cfg: MaskedSyncConfig | null,
+  deployMode: ServerDeployMode
+): {
   label: string;
   shortStatus: string;
   online: boolean;
 } {
   if (!cfg || cfg.provider === 'none') {
-    return { label: '云同步 · 未启用', shortStatus: '仅本地存储', online: false };
+    return deployMode === 'server'
+      ? { label: '云端备份 · 未启用', shortStatus: '服务端协同', online: true }
+      : { label: '云同步 · 未启用', shortStatus: '仅本地存储', online: false };
   }
   if (cfg.provider === 'jianguoyun') {
     const ready = Boolean(cfg.jianguoyun.username && cfg.jianguoyun.hasPassword);
@@ -96,10 +153,26 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     localStorage.getItem('markloom_theme') === 'dark' ? 'dark' : 'light'
   );
-  const [vaultName, setVaultName] = useState('demo-vault');
+  const [deployMode, setDeployMode] = useState<ServerDeployMode>('local');
+  const [isSingleVaultMode, setIsSingleVaultMode] = useState(true);
+  const [allowExternalPaths, setAllowExternalPaths] = useState(false);
+
+  // 鉴权状态（local Token 或 server 多账号）
   const [needToken, setNeedToken] = useState(false);
   const [tokenInput, setTokenInput] = useState(getSavedToken());
+  const [needsServerAuth, setNeedsServerAuth] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [currentUser, setCurrentUser] = useState<PublicUser | null>(null);
+  const [accountManageOpen, setAccountManageOpen] = useState(false);
 
+  // 多项目工作区状态
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
+    () => localStorage.getItem(ACTIVE_WORKSPACE_KEY) || ''
+  );
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+
+  // 笔记与编辑器状态
   const [notes, setNotes] = useState<NoteMeta[]>([]);
   const [tree, setTree] = useState<TreeNode[]>([]);
   const [tags, setTags] = useState<string[]>([]);
@@ -115,6 +188,12 @@ export const App: React.FC = () => {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [conflictInfo, setConflictInfo] = useState<ConflictInfo | null>(null);
+  const [recoverableDraft, setRecoverableDraft] = useState<LocalDraftRecord | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTargetPath, setMoveTargetPath] = useState('');
+  const [movingNote, setMovingNote] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
 
   const [viewMode, setViewMode] = useState<ViewMode>('preview');
   const [mainTab, setMainTab] = useState<MainTab>('editor');
@@ -122,13 +201,31 @@ export const App: React.FC = () => {
   const [inspectorOverride, setInspectorOverride] = useState<boolean | null>(null);
   const [activeTocIdx, setActiveTocIdx] = useState(0);
 
+  // 提交历史与审批提案（支持游标按页加载）
+  const [commits, setCommits] = useState<DocCommit[]>([]);
+  const [commitsTotalCount, setCommitsTotalCount] = useState(0);
+  const [commitsNextCursor, setCommitsNextCursor] = useState<string | null>(null);
+  const [commitsHasMore, setCommitsHasMore] = useState(false);
+  const [historyFilterType, setHistoryFilterType] = useState<'all' | CommitAuthorType>('all');
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const [externalChangeCount, setExternalChangeCount] = useState(0);
   const [proposals, setProposals] = useState<ChangeProposal[]>([]);
   const [dismissedBannerIds, setDismissedBannerIds] = useState<Record<string, boolean>>({});
   const [syncConfig, setSyncConfig] = useState<MaskedSyncConfig | null>(null);
 
+  // 全局随手一记（先丢后认领，支持热冷游标分页）
+  const [ideas, setIdeas] = useState<InboxIdea[]>([]);
+  const [totalOpenIdeas, setTotalOpenIdeas] = useState(0);
+  const [totalClaimedIdeas, setTotalClaimedIdeas] = useState(0);
+  const [ideasNextCursor, setIdeasNextCursor] = useState<string | null>(null);
+  const [ideasHasMore, setIdeasHasMore] = useState(false);
+  const [loadingMoreIdeas, setLoadingMoreIdeas] = useState(false);
+  const [ideaFilter, setIdeaFilter] = useState<'open' | 'claimed' | 'all'>('open');
   const [inboxText, setInboxText] = useState('');
-  const [inboxContent, setInboxContent] = useState('');
   const [inboxNotice, setInboxNotice] = useState('');
+  const [claimTargets, setClaimTargets] = useState<Record<string, string>>({});
+  const [claimModes, setClaimModes] = useState<Record<string, 'append_inbox' | 'create_note'>>({});
+  const [claimingId, setClaimingId] = useState<string | null>(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [syncOpen, setSyncOpen] = useState(false);
@@ -138,48 +235,90 @@ export const App: React.FC = () => {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const previewScrollRef = useRef<HTMLDivElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('markloom_theme', theme);
   }, [theme]);
 
-  // 切换分屏/展示模式时清除手动大纲覆盖，避免小屏分屏挤压
   useEffect(() => {
     setInspectorOverride(null);
   }, [viewMode]);
 
   useEffect(() => {
     setConfirmDelete(false);
-  }, [activePath]);
+    setConflictInfo(null);
+  }, [activePath, activeWorkspaceId]);
+
+  // 编辑时防抖自动保存本地草稿，防止误刷新/误关闭丢稿
+  useEffect(() => {
+    if (!dirty || !activeWorkspaceId || !activePath) return;
+    const timer = setTimeout(() => {
+      try {
+        const record: LocalDraftRecord = { content: draftContent, savedAt: Date.now() };
+        localStorage.setItem(getDraftStorageKey(activeWorkspaceId, activePath), JSON.stringify(record));
+      } catch {
+        // 忽略存储配额异常
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [activePath, activeWorkspaceId, dirty, draftContent]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((prev) => (prev === msg ? null : prev));
-    }, 2600);
+    }, 2800);
   }, []);
+
+  const activeWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
+    [workspaces, activeWorkspaceId]
+  );
 
   const handleApiError = useCallback(
     (err: unknown) => {
       if (err instanceof ApiError && err.status === 401) {
-        setNeedToken(true);
+        if (deployMode === 'server') {
+          setNeedsServerAuth(true);
+        } else {
+          setNeedToken(true);
+        }
         return;
       }
       showToast(err instanceof Error ? err.message : String(err));
     },
-    [showToast]
+    [deployMode, showToast]
   );
 
   const loadNote = useCallback(
-    async (relPath: string) => {
+    async (relPath: string, wid: string) => {
       try {
-        const res = await api.readNote(relPath);
+        const res = await api.readNote(relPath, wid);
         setActivePath(res.note.path);
         setNoteDetail(res.note);
         setDraftContent(res.note.content);
         setDirty(false);
+        setConflictInfo(null);
         setActiveTocIdx(0);
+        const savedDraft = readLocalDraft(wid, res.note.path);
+        if (savedDraft && savedDraft.content !== res.note.content) {
+          setRecoverableDraft(savedDraft);
+        } else {
+          if (savedDraft) clearLocalDraft(wid, res.note.path);
+          setRecoverableDraft(null);
+        }
         if (previewScrollRef.current) {
           previewScrollRef.current.scrollTop = 0;
         }
@@ -190,49 +329,180 @@ export const App: React.FC = () => {
     [handleApiError]
   );
 
-  const refreshAll = useCallback(
-    async (preferredPath?: string) => {
-      try {
-        const [health, notesRes, propRes, syncRes] = await Promise.all([
-          api.health(),
-          api.listNotes({ q: searchQuery || undefined, tag: activeTag || undefined }),
-          api.listProposals(),
-          api.getSyncConfig().catch(() => null),
-        ]);
-        setVaultName(health.vaultName);
-        setNotes(notesRes.notes);
-        setTree(notesRes.tree);
-        setTags(notesRes.tags);
-        setHits(notesRes.hits);
-        setProposals(propRes.proposals);
-        if (syncRes) setSyncConfig(syncRes.config);
-        setNeedToken(false);
+  const loadWorkspaceData = useCallback(
+    async (
+      wid: string,
+      preferredPath?: string,
+      historyFilter: 'all' | CommitAuthorType = historyFilterType
+    ) => {
+      const [notesRes, propRes, historyRes, syncRes] = await Promise.all([
+        api.listNotes({ workspaceId: wid, q: searchQuery || undefined, tag: activeTag || undefined }),
+        api.listProposals(undefined, wid),
+        api.listHistory({
+          workspaceId: wid,
+          limit: 30,
+          authorType: historyFilter === 'all' ? undefined : historyFilter,
+        }),
+        api.getSyncConfig(wid).catch(() => null),
+      ]);
 
-        const target =
-          preferredPath ||
-          (activePath && notesRes.notes.some((n) => n.path === activePath)
+      setNotes(notesRes.notes);
+      setTree(notesRes.tree);
+      setTags(notesRes.tags);
+      setHits(notesRes.hits);
+      setProposals(propRes.proposals);
+      setCommits(historyRes.commits);
+      setCommitsTotalCount(historyRes.totalCount);
+      setCommitsNextCursor(historyRes.nextCursor);
+      setCommitsHasMore(historyRes.hasMore);
+      setExternalChangeCount(historyRes.externalChangeCount);
+      if (syncRes) {
+        setSyncConfig(syncRes.config);
+      } else {
+        setSyncConfig(null);
+      }
+
+      const target =
+        preferredPath && notesRes.notes.some((n) => n.path === preferredPath)
+          ? preferredPath
+          : activePath && notesRes.notes.some((n) => n.path === activePath)
             ? activePath
             : notesRes.notes.find((n) => n.path.includes('欢迎'))?.path ||
               notesRes.notes[0]?.path ||
-              '');
-        if (target) {
-          await loadNote(target);
+              '';
+
+      if (target) {
+        await loadNote(target, wid);
+      } else {
+        setActivePath('');
+        setNoteDetail(null);
+        setDraftContent('');
+        setDirty(false);
+      }
+    },
+    [activePath, activeTag, historyFilterType, loadNote, searchQuery]
+  );
+
+  const refreshIdeas = useCallback(
+    async (statusOverride?: 'open' | 'claimed' | 'all') => {
+      const targetStatus = statusOverride ?? ideaFilter;
+      const res = await api.listIdeas({ status: targetStatus, limit: 30 });
+      setIdeas(res.ideas);
+      setTotalOpenIdeas(res.totalOpen);
+      setTotalClaimedIdeas(res.totalClaimed);
+      setIdeasNextCursor(res.nextCursor);
+      setIdeasHasMore(res.hasMore);
+    },
+    [ideaFilter]
+  );
+
+  const handleLoadMoreIdeas = async () => {
+    if (!ideasNextCursor || loadingMoreIdeas) return;
+    setLoadingMoreIdeas(true);
+    try {
+      const res = await api.listIdeas({
+        status: ideaFilter,
+        limit: 30,
+        cursor: ideasNextCursor,
+      });
+      setIdeas((prev) => [...prev, ...res.ideas]);
+      setTotalOpenIdeas(res.totalOpen);
+      setTotalClaimedIdeas(res.totalClaimed);
+      setIdeasNextCursor(res.nextCursor);
+      setIdeasHasMore(res.hasMore);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoadingMoreIdeas(false);
+    }
+  };
+
+  const handleChangeHistoryFilter = async (nextFilter: 'all' | CommitAuthorType) => {
+    setHistoryFilterType(nextFilter);
+    if (!activeWorkspaceId) return;
+    try {
+      const res = await api.listHistory({
+        workspaceId: activeWorkspaceId,
+        limit: 30,
+        authorType: nextFilter === 'all' ? undefined : nextFilter,
+      });
+      setCommits(res.commits);
+      setCommitsTotalCount(res.totalCount);
+      setCommitsNextCursor(res.nextCursor);
+      setCommitsHasMore(res.hasMore);
+      setExternalChangeCount(res.externalChangeCount);
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleLoadMoreHistory = async () => {
+    if (!activeWorkspaceId || !commitsNextCursor || loadingMoreHistory) return;
+    setLoadingMoreHistory(true);
+    try {
+      const res = await api.listHistory({
+        workspaceId: activeWorkspaceId,
+        limit: 30,
+        cursor: commitsNextCursor,
+        authorType: historyFilterType === 'all' ? undefined : historyFilterType,
+      });
+      setCommits((prev) => [...prev, ...res.commits]);
+      setCommitsTotalCount(res.totalCount);
+      setCommitsNextCursor(res.nextCursor);
+      setCommitsHasMore(res.hasMore);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setLoadingMoreHistory(false);
+    }
+  };
+
+  const refreshAll = useCallback(
+    async (overrideWorkspaceId?: string, preferredPath?: string) => {
+      try {
+        const health = await api.health();
+        setDeployMode(health.mode);
+        setIsSingleVaultMode(health.isSingleVaultMode);
+        setNeedsSetup(health.needsSetup);
+
+        if (health.mode === 'server') {
+          try {
+            const meRes = await api.me();
+            setCurrentUser(meRes.user);
+            setNeedsServerAuth(false);
+          } catch (err) {
+            if (err instanceof ApiError && err.status === 401) {
+              setCurrentUser(null);
+              setNeedsServerAuth(true);
+              return;
+            }
+            throw err;
+          }
         } else {
-          setActivePath('');
-          setNoteDetail(null);
-          setDraftContent('');
+          setCurrentUser(null);
+          setNeedsServerAuth(false);
         }
 
-        // 顺便拉取 Inbox.md 预览供速记视图实时查看
-        api
-          .readNote('Inbox.md')
-          .then((r) => setInboxContent(r.note.content))
-          .catch(() => setInboxContent(''));
+        const [wsRes] = await Promise.all([api.listWorkspaces(), refreshIdeas()]);
+        setNeedToken(false);
+        setWorkspaces(wsRes.workspaces);
+        setAllowExternalPaths(wsRes.allowExternalPaths);
+
+        const candidateId = overrideWorkspaceId || activeWorkspaceId || wsRes.defaultWorkspaceId;
+        const resolvedId = wsRes.workspaces.some((w) => w.id === candidateId)
+          ? candidateId
+          : wsRes.workspaces[0]?.id || wsRes.defaultWorkspaceId;
+
+        if (resolvedId) {
+          setActiveWorkspaceId(resolvedId);
+          localStorage.setItem(ACTIVE_WORKSPACE_KEY, resolvedId);
+          await loadWorkspaceData(resolvedId, preferredPath);
+        }
       } catch (err) {
         handleApiError(err);
       }
     },
-    [activePath, activeTag, handleApiError, loadNote, searchQuery]
+    [activeWorkspaceId, handleApiError, loadWorkspaceData, refreshIdeas]
   );
 
   useEffect(() => {
@@ -240,10 +510,16 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 搜索与标签防抖刷新
   useEffect(() => {
+    if (!activeWorkspaceId || needsServerAuth || needToken) return;
     const timer = setTimeout(() => {
       api
-        .listNotes({ q: searchQuery || undefined, tag: activeTag || undefined })
+        .listNotes({
+          workspaceId: activeWorkspaceId,
+          q: searchQuery || undefined,
+          tag: activeTag || undefined,
+        })
         .then((res) => {
           setNotes(res.notes);
           setTree(res.tree);
@@ -253,33 +529,89 @@ export const App: React.FC = () => {
         .catch(handleApiError);
     }, 160);
     return () => clearTimeout(timer);
-  }, [searchQuery, activeTag, handleApiError]);
+  }, [activeTag, activeWorkspaceId, handleApiError, needToken, needsServerAuth, searchQuery]);
 
-  const handleSave = useCallback(async () => {
-    if (!activePath || saving) return;
-    setSaving(true);
+  const handleSwitchWorkspace = async (nextId: string) => {
+    if (!nextId || nextId === activeWorkspaceId) return;
+    if (dirty) {
+      showToast('已切换项目（原未保存草稿未提交）');
+    }
+    setActiveWorkspaceId(nextId);
+    localStorage.setItem(ACTIVE_WORKSPACE_KEY, nextId);
+    setActivePath('');
+    setNoteDetail(null);
+    setDraftContent('');
+    setDirty(false);
+    setSearchQuery('');
+    setActiveTag('');
+    setConflictInfo(null);
+    setHistoryFilterType('all');
     try {
-      await api.saveNote(activePath, draftContent);
-      setDirty(false);
-      await loadNote(activePath);
-      const listRes = await api.listNotes();
-      setNotes(listRes.notes);
-      setTree(listRes.tree);
-      setTags(listRes.tags);
-      showToast('已保存到本地磁盘');
+      await loadWorkspaceData(nextId, undefined, 'all');
     } catch (err) {
       handleApiError(err);
-    } finally {
-      setSaving(false);
     }
-  }, [activePath, draftContent, handleApiError, loadNote, saving, showToast]);
+  };
 
-  // 全局快捷键：Ctrl+S 保存，Ctrl+K 聚焦搜索，Esc 关闭弹窗
+  const handleSave = useCallback(
+    async (force = false) => {
+      if (!activePath || !activeWorkspaceId || saving) return;
+      setSaving(true);
+      try {
+        await api.saveNote(activePath, draftContent, {
+          workspaceId: activeWorkspaceId,
+          expectedHash: force ? undefined : (noteDetail?.contentHash ?? null),
+          force,
+        });
+        clearLocalDraft(activeWorkspaceId, activePath);
+        setRecoverableDraft(null);
+        setDirty(false);
+        setConflictInfo(null);
+        await loadWorkspaceData(activeWorkspaceId, activePath);
+        showToast(force ? '已强制覆盖保存并生成提交记录' : '已保存并记录到提交历史');
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 409 && err.data) {
+          setConflictInfo({
+            currentHash: (err.data.currentHash as string | null) ?? null,
+            latestContent: String(err.data.latestContent ?? ''),
+            diff: err.data.diff as ConflictInfo['diff'],
+          });
+          showToast('保存冲突：文档已被他人或 Agent 更新，请先在顶部选择处理方式');
+        } else {
+          handleApiError(err);
+        }
+      } finally {
+        setSaving(false);
+      }
+    },
+    [activePath, activeWorkspaceId, draftContent, handleApiError, loadWorkspaceData, noteDetail?.contentHash, saving, showToast]
+  );
+
+  // 保存为冲突副本
+  const handleSaveConflictCopy = async () => {
+    if (!activePath || !activeWorkspaceId) return;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const copyPath = activePath.replace(/\.md$/i, `.conflict-${stamp}.md`);
+    try {
+      await api.saveNote(copyPath, draftContent, {
+        workspaceId: activeWorkspaceId,
+        commitMessage: `保留冲突副本 ${copyPath}`,
+      });
+      setConflictInfo(null);
+      setDirty(false);
+      await loadWorkspaceData(activeWorkspaceId, copyPath);
+      showToast(`已将你的修改另存为 ${copyPath}`);
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  // 全局快捷键
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSave();
+        handleSave(false);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -287,6 +619,9 @@ export const App: React.FC = () => {
         setCreateOpen(false);
         setSyncOpen(false);
         setAgentOpen(false);
+        setWorkspaceModalOpen(false);
+        setAccountManageOpen(false);
+        setMoveOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -294,9 +629,10 @@ export const App: React.FC = () => {
   }, [handleSave]);
 
   const handleCreateNote = async (relPath: string, initialContent: string) => {
+    if (!activeWorkspaceId) return;
     try {
-      await api.saveNote(relPath, initialContent);
-      await refreshAll(relPath);
+      await api.saveNote(relPath, initialContent, { workspaceId: activeWorkspaceId });
+      await loadWorkspaceData(activeWorkspaceId, relPath);
       setMainTab('editor');
       setViewMode(isMobile ? 'edit' : 'split');
       if (isMobile) setMobileTab('view');
@@ -307,19 +643,52 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteNote = async () => {
-    if (!activePath) return;
+    if (!activePath || !activeWorkspaceId) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
       setTimeout(() => setConfirmDelete(false), 3200);
       return;
     }
     try {
-      await api.deleteNote(activePath);
+      await api.deleteNote(activePath, activeWorkspaceId);
+      clearLocalDraft(activeWorkspaceId, activePath);
+      setRecoverableDraft(null);
       setConfirmDelete(false);
       showToast(`已删除 ${activePath}`);
-      await refreshAll();
+      await loadWorkspaceData(activeWorkspaceId);
     } catch (err) {
       handleApiError(err);
+    }
+  };
+
+  const handleMoveNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePath || !activeWorkspaceId || !moveTargetPath.trim() || movingNote) return;
+    setMovingNote(true);
+    try {
+      const moved = await api.moveNote(activePath, moveTargetPath.trim(), activeWorkspaceId);
+      clearLocalDraft(activeWorkspaceId, activePath);
+      setMoveOpen(false);
+      await loadWorkspaceData(activeWorkspaceId, moved.toPath);
+      showToast(`已移动至 ${moved.toPath} 并记录到提交历史`);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setMovingNote(false);
+    }
+  };
+
+  const handleImageFileUpload = async (file: File) => {
+    if (!activeWorkspaceId || uploadingImage) return;
+    setUploadingImage(true);
+    try {
+      const uploaded = await api.uploadImage(file, activeWorkspaceId);
+      insertMarkdownSnippet(`\n${uploaded.markdown}\n`);
+      showToast(`图片已上传并插入：${uploaded.relPath}`);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setUploadingImage(false);
     }
   };
 
@@ -331,15 +700,15 @@ export const App: React.FC = () => {
         const base = noExt.split('/').pop() || '';
         return noExt === clean || base === clean;
       });
-      if (matched) {
-        loadNote(matched.path);
+      if (matched && activeWorkspaceId) {
+        loadNote(matched.path, activeWorkspaceId);
         setMainTab('editor');
         if (isMobile) setMobileTab('view');
       } else {
         showToast(`未找到双链目标笔记：${target}`);
       }
     },
-    [isMobile, loadNote, notes, showToast]
+    [activeWorkspaceId, isMobile, loadNote, notes, showToast]
   );
 
   const handleScrollToHeading = (idx: number) => {
@@ -353,10 +722,11 @@ export const App: React.FC = () => {
   };
 
   const handleApproveProposal = async (id: string, force = false) => {
+    if (!activeWorkspaceId) return;
     try {
-      await api.approveProposal(id, force);
-      showToast('已批准并合并到本地文件');
-      await refreshAll(activePath);
+      await api.approveProposal(id, force, activeWorkspaceId);
+      showToast('已批准合并并记入线性提交图');
+      await loadWorkspaceData(activeWorkspaceId, activePath);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (!force && msg.includes('外部修改')) {
@@ -369,10 +739,11 @@ export const App: React.FC = () => {
   };
 
   const handleRejectProposal = async (id: string) => {
+    if (!activeWorkspaceId) return;
     try {
-      await api.rejectProposal(id);
+      await api.rejectProposal(id, undefined, activeWorkspaceId);
       showToast('已拒绝该变更提案');
-      const propRes = await api.listProposals();
+      const propRes = await api.listProposals(undefined, activeWorkspaceId);
       setProposals(propRes.proposals);
     } catch (err) {
       handleApiError(err);
@@ -380,35 +751,72 @@ export const App: React.FC = () => {
   };
 
   const handleCreateDemoProposal = async () => {
-    const target = activePath || '欢迎使用 MarkLoom.md';
+    if (!activeWorkspaceId) return;
+    const target = activePath || notes[0]?.path || 'Inbox.md';
     const current =
       target === activePath && draftContent
         ? draftContent
         : notes.find((n) => n.path === target)
-          ? (await api.readNote(target)).note.content
+          ? (await api.readNote(target, activeWorkspaceId)).note.content
           : '# Inbox';
     const addition = `${current.trimEnd()}\n\n## Agent 梳理建议\n\n- 已自动补充结构化摘要与待办追踪。\n- 可在审阅台直接确认合并，或点击拒绝保留原文。\n`;
-    await api.createProposal({
-      targetPath: target,
-      operation: 'update',
-      content: addition,
-      author: 'note-polisher',
-      reason: '补充结构化摘要与待办追踪章节',
-    });
-    const propRes = await api.listProposals();
+    await api.createProposal(
+      {
+        targetPath: target,
+        operation: notes.some((n) => n.path === target) ? 'update' : 'create',
+        content: addition,
+        author: 'note-polisher',
+        reason: '补充结构化摘要与待办追踪章节',
+      },
+      activeWorkspaceId
+    );
+    const propRes = await api.listProposals(undefined, activeWorkspaceId);
     setProposals(propRes.proposals);
     showToast('已生成待审阅变更提案');
   };
 
-  const handleSubmitInbox = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // 全局随手一记（无需选项目直接丢）
+  const handleAddIdea = async (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!inboxText.trim()) return;
     try {
-      await api.appendInbox(inboxText.trim(), isMobile ? 'mobile' : 'web');
+      await api.addIdea(inboxText.trim(), isMobile ? 'mobile' : 'web');
       setInboxText('');
-      setInboxNotice('已快速写入 Inbox.md');
-      setTimeout(() => setInboxNotice(''), 2400);
-      await refreshAll(activePath === 'Inbox.md' ? 'Inbox.md' : undefined);
+      setInboxNotice('已丢入全局灵感池（稍后开工时再认领）');
+      setTimeout(() => setInboxNotice(''), 2600);
+      await refreshIdeas();
+    } catch (err) {
+      handleApiError(err);
+    }
+  };
+
+  const handleClaimIdea = async (idea: InboxIdea) => {
+    const targetWid = claimTargets[idea.id] || activeWorkspaceId || workspaces[0]?.id;
+    if (!targetWid) {
+      showToast('请先创建一个项目工作区再认领');
+      return;
+    }
+    const mode = claimModes[idea.id] || 'append_inbox';
+    setClaimingId(idea.id);
+    try {
+      const res = await api.claimIdea(idea.id, { workspaceId: targetWid, mode });
+      await refreshIdeas();
+      if (targetWid === activeWorkspaceId) {
+        await loadWorkspaceData(targetWid, res.notePath);
+      }
+      showToast(`已认领到「${res.idea.claimedWorkspaceName}」→ ${res.notePath}`);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setClaimingId(null);
+    }
+  };
+
+  const handleDeleteIdea = async (ideaId: string) => {
+    try {
+      await api.deleteIdea(ideaId);
+      await refreshIdeas();
+      showToast('已删除该条灵感');
     } catch (err) {
       handleApiError(err);
     }
@@ -437,20 +845,20 @@ export const App: React.FC = () => {
     [proposals]
   );
 
-  // 当前文档上方内嵌的 PR 提案横幅：优先显示当前打开文档的待审提案
+  const openIdeasCount = totalOpenIdeas;
+  const filteredIdeas = ideas;
+
   const activeBannerProposal = useMemo(() => {
     const candidates = pendingProposals.filter((p) => !dismissedBannerIds[p.id]);
-    return (
-      candidates.find((p) => p.targetPath === activePath) ||
-      candidates[0] ||
-      null
-    );
+    return candidates.find((p) => p.targetPath === activePath) || candidates[0] || null;
   }, [activePath, dismissedBannerIds, pendingProposals]);
 
-  const syncMeta = useMemo(() => describeSyncProvider(syncConfig), [syncConfig]);
+  const syncMeta = useMemo(
+    () => describeSyncProvider(syncConfig, deployMode),
+    [syncConfig, deployMode]
+  );
   const effectiveMode: ViewMode = isMobile && viewMode === 'split' ? 'preview' : viewMode;
 
-  // 右侧悬浮卡片自动显示策略：窄桌面分屏（<1480px）默认收起以防表格折行，支持手动开关
   const autoShowInspector =
     !isMobile &&
     viewportWidth >= 1024 &&
@@ -462,10 +870,6 @@ export const App: React.FC = () => {
     mainTab === 'editor' &&
     noteDetail !== null &&
     (inspectorOverride !== null ? inspectorOverride : autoShowInspector);
-
-  const inboxCount = useMemo(() => {
-    return (inboxContent.match(/^- \[/gm) ?? []).length;
-  }, [inboxContent]);
 
   const renderTreeNodes = (nodes: TreeNode[], depth = 0): React.ReactNode =>
     nodes.map((node) => {
@@ -495,7 +899,7 @@ export const App: React.FC = () => {
           className={`tree-row ${activePath === node.path ? 'active' : ''}`}
           style={{ paddingLeft: 10 + depth * 14 }}
           onClick={() => {
-            loadNote(node.path);
+            if (activeWorkspaceId) loadNote(node.path, activeWorkspaceId);
             setMainTab('editor');
             if (isMobile) setMobileTab('view');
           }}
@@ -515,11 +919,63 @@ export const App: React.FC = () => {
           <div className="brand-logo">
             <BookOpen size={16} />
           </div>
-          <div style={{ minWidth: 0 }}>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <div className="brand-title">MarkLoom</div>
-            <div className="brand-sub">{vaultName} · {syncMeta.shortStatus}</div>
+            <div className="brand-sub">
+              {deployMode === 'server' && currentUser
+                ? `@${currentUser.username} · ${syncMeta.shortStatus}`
+                : `${activeWorkspace?.name ?? '工作区'} · ${syncMeta.shortStatus}`}
+            </div>
           </div>
+          {deployMode === 'server' && currentUser && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              title="团队账号与身份"
+              onClick={() => setAccountManageOpen(true)}
+            >
+              <Users size={15} />
+            </button>
+          )}
         </div>
+      )}
+
+      {/* 项目工作区切换器 */}
+      <div className="workspace-switcher">
+        <select
+          className="workspace-select"
+          aria-label="选择项目工作区"
+          value={activeWorkspaceId}
+          onChange={(e) => handleSwitchWorkspace(e.target.value)}
+        >
+          {workspaces.map((ws) => (
+            <option key={ws.id} value={ws.id}>
+              {ws.name}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="btn btn-ghost btn-icon"
+          title="项目工作区设置与新建"
+          onClick={() => setWorkspaceModalOpen(true)}
+        >
+          <Settings2 size={15} />
+        </button>
+      </div>
+
+      {activeWorkspace && (
+        <button
+          type="button"
+          className="policy-strip"
+          onClick={() => setWorkspaceModalOpen(true)}
+          title="点击切换 Agent 写入策略"
+        >
+          <span>Agent 策略：</span>
+          <strong>
+            {activeWorkspace.agentPolicy === 'review' ? 'PR 审阅合并' : '放手直写自动提交'}
+          </strong>
+        </button>
       )}
 
       <button type="button" className="cta-new-note" onClick={() => setCreateOpen(true)}>
@@ -536,11 +992,27 @@ export const App: React.FC = () => {
           >
             <span className="nav-item-left">
               <Inbox size={16} />
-              <span className="nav-item-label">收件箱 Inbox</span>
+              <span className="nav-item-label">随手一记（全局）</span>
             </span>
-            {inboxCount > 0 && (
-              <span style={{ fontSize: 11.5, color: 'var(--text-soft)' }}>{inboxCount}</span>
+            {openIdeasCount > 0 && (
+              <span className="pill-badge">{openIdeasCount} 待领</span>
             )}
+          </button>
+
+          <button
+            type="button"
+            className={`nav-item ${mainTab === 'history' ? 'active' : ''}`}
+            onClick={() => setMainTab((t) => (t === 'history' ? 'editor' : 'history'))}
+          >
+            <span className="nav-item-left">
+              <GitCommitHorizontal size={16} />
+              <span className="nav-item-label">线性提交历史</span>
+            </span>
+            {externalChangeCount > 0 ? (
+              <span className="pill-badge pill-badge-warn">+{externalChangeCount} 外部</span>
+            ) : commitsTotalCount > 0 ? (
+              <span style={{ fontSize: 11.5, color: 'var(--text-soft)' }}>{commitsTotalCount}</span>
+            ) : null}
           </button>
 
           <button
@@ -581,7 +1053,7 @@ export const App: React.FC = () => {
         <Search size={14} color="var(--text-soft)" />
         <input
           ref={searchInputRef}
-          placeholder="搜索笔记..."
+          placeholder="搜索当前项目..."
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
         />
@@ -589,7 +1061,7 @@ export const App: React.FC = () => {
       </div>
 
       <div className="tag-filter-head">
-        <span className="section-caption">知识库目录 ({notes.length})</span>
+        <span className="section-caption">项目文档 ({notes.length})</span>
         {tags.length > 0 && (
           <button
             type="button"
@@ -637,7 +1109,7 @@ export const App: React.FC = () => {
                 className={`tree-row ${activePath === h.path ? 'active' : ''}`}
                 style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2 }}
                 onClick={() => {
-                  loadNote(h.path);
+                  if (activeWorkspaceId) loadNote(h.path, activeWorkspaceId);
                   setMainTab('editor');
                   if (isMobile) setMobileTab('view');
                 }}
@@ -677,9 +1149,27 @@ export const App: React.FC = () => {
             {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
             <span>{theme === 'light' ? '深色模式' : '浅色模式'}</span>
           </button>
-          <span style={{ fontSize: 11, color: 'var(--text-soft)', fontFamily: 'var(--font-mono)' }}>
-            v0.1.0
-          </span>
+
+          {deployMode === 'server' && currentUser ? (
+            <button
+              type="button"
+              className="tag-collapse-btn"
+              style={{ fontSize: 12, padding: '4px 6px' }}
+              title="退出当前账号"
+              onClick={() => {
+                setSavedToken('');
+                setCurrentUser(null);
+                setNeedsServerAuth(true);
+              }}
+            >
+              <LogOut size={13} />
+              <span>切换账号</span>
+            </button>
+          ) : (
+            <span style={{ fontSize: 11, color: 'var(--text-soft)', fontFamily: 'var(--font-mono)' }}>
+              v0.2.0
+            </span>
+          )}
         </div>
       )}
     </aside>
@@ -692,6 +1182,8 @@ export const App: React.FC = () => {
           <div className="doc-header-top">
             <div className="doc-title-block">
               <div className="doc-breadcrumb">
+                <span>{activeWorkspace?.name ?? '项目'}</span>
+                <span>/</span>
                 <span>{activePath || '未选择笔记'}</span>
                 {noteDetail && <span>· {noteDetail.wordCount} 字</span>}
                 {dirty && <span className="pill-badge pill-badge-warn">未保存</span>}
@@ -753,11 +1245,24 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                onClick={handleSave}
+                onClick={() => handleSave(false)}
                 disabled={!activePath || !dirty || saving}
               >
                 <Save size={13} />
                 {saving ? '保存中...' : '保存'}
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm btn-icon"
+                title="重命名或移动文档路径"
+                disabled={!activePath}
+                onClick={() => {
+                  setMoveTargetPath(activePath);
+                  setMoveOpen(true);
+                }}
+              >
+                <FolderInput size={14} />
               </button>
 
               <button
@@ -772,6 +1277,90 @@ export const App: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {recoverableDraft && (
+            <div className="agent-pr-banner" role="status">
+              <div className="agent-pr-banner-left">
+                <span className="status-dot warn" />
+                <span>
+                  检测到本地未保存草稿（保存于{' '}
+                  {new Date(recoverableDraft.savedAt).toLocaleTimeString('zh-CN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                  ），是否恢复？
+                </span>
+              </div>
+              <div className="agent-pr-banner-actions">
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    setDraftContent(recoverableDraft.content);
+                    setDirty(true);
+                    setRecoverableDraft(null);
+                    if (effectiveMode === 'preview') setViewMode(isMobile ? 'edit' : 'split');
+                    showToast('已恢复未保存草稿，请记得点击保存');
+                  }}
+                >
+                  恢复草稿
+                </button>
+                <span style={{ color: 'var(--border-strong)' }}>/</span>
+                <button
+                  type="button"
+                  className="link-btn link-btn-muted"
+                  onClick={() => {
+                    if (activeWorkspaceId && activePath) {
+                      clearLocalDraft(activeWorkspaceId, activePath);
+                    }
+                    setRecoverableDraft(null);
+                  }}
+                >
+                  丢弃草稿
+                </button>
+              </div>
+            </div>
+          )}
+
+          {conflictInfo && (
+            <div className="conflict-banner" role="alert">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <AlertTriangle size={16} color="var(--danger)" />
+                <strong>并发保存冲突</strong>
+                <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+                  在你编辑期间，其他协作者或 Agent 已更新此文档（差异 +{conflictInfo.diff?.addedCount ?? 0} / -{conflictInfo.diff?.removedCount ?? 0} 行）
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    if (activeWorkspaceId && activePath) {
+                      loadNote(activePath, activeWorkspaceId);
+                    }
+                  }}
+                >
+                  刷新为最新版
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={handleSaveConflictCopy}
+                >
+                  另存我的副本
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={() => handleSave(true)}
+                >
+                  强制覆盖保存
+                </button>
+              </div>
+            </div>
+          )}
 
           {activeBannerProposal && (
             <div className="agent-pr-banner">
@@ -851,15 +1440,60 @@ export const App: React.FC = () => {
               >
                 表格
               </button>
+              <button
+                type="button"
+                disabled={uploadingImage || !activeWorkspaceId}
+                onClick={() => imageInputRef.current?.click()}
+                title="上传图片（也支持直接在编辑区粘贴或拖拽图片）"
+              >
+                <ImagePlus size={12} style={{ verticalAlign: '-2px', marginRight: 3 }} />
+                {uploadingImage ? '上传中...' : '图片'}
+              </button>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/gif,image/webp,image/avif"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) {
+                    handleImageFileUpload(file);
+                  }
+                }}
+              />
             </div>
             <textarea
               ref={textareaRef}
               className="editor-textarea"
               value={draftContent}
-              placeholder="在此撰写 Markdown..."
+              placeholder="在此撰写 Markdown（支持直接粘贴/拖拽截图自动上传到 assets/）..."
               onChange={(e) => {
                 setDraftContent(e.target.value);
                 setDirty(true);
+              }}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items ?? []);
+                const imageItem = items.find((item) => item.type.startsWith('image/'));
+                const file = imageItem?.getAsFile();
+                if (file) {
+                  e.preventDefault();
+                  handleImageFileUpload(file);
+                }
+              }}
+              onDragOver={(e) => {
+                if (Array.from(e.dataTransfer?.items ?? []).some((i) => i.type.startsWith('image/'))) {
+                  e.preventDefault();
+                }
+              }}
+              onDrop={(e) => {
+                const file = Array.from(e.dataTransfer?.files ?? []).find((f) =>
+                  f.type.startsWith('image/')
+                );
+                if (file) {
+                  e.preventDefault();
+                  handleImageFileUpload(file);
+                }
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Tab') {
@@ -877,6 +1511,7 @@ export const App: React.FC = () => {
               <MarkdownView
                 content={draftContent}
                 theme={theme}
+                workspaceId={activeWorkspaceId}
                 hideLeadingTitle={noteDetail?.title}
                 onOpenWikiLink={handleOpenWikiLink}
               />
@@ -951,7 +1586,7 @@ export const App: React.FC = () => {
                 key={b}
                 type="button"
                 className="link-chip-item"
-                onClick={() => loadNote(b)}
+                onClick={() => activeWorkspaceId && loadNote(b, activeWorkspaceId)}
               >
                 <ArrowDownLeft size={13} color="var(--text-soft)" style={{ flexShrink: 0 }} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -980,59 +1615,261 @@ export const App: React.FC = () => {
             <div style={{ marginBottom: 14 }}>
               <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Inbox size={19} />
-                灵感速记收件箱
+                随手一记 · 全局灵感池
               </h2>
               <p style={{ margin: '6px 0 0', fontSize: 12.5, color: 'var(--text-soft)', lineHeight: 1.55 }}>
-                随时记下一句灵感，自动附带时间戳追加到 <code>Inbox.md</code>，之后可由 Agent 一键整理并提交 Diff 提案。
+                无需先选项目目录，有想法直接丢上来；准备开工时在右侧认领进具体项目或直接删除。
               </p>
             </div>
 
-            <form onSubmit={handleSubmitInbox}>
+            <form onSubmit={handleAddIdea}>
               <textarea
                 className="form-input"
                 rows={5}
-                placeholder="记下你的想法、阅读摘录或待办事项..."
+                placeholder="随时记下架构点子、Bug 线索或零碎需求..."
                 value={inboxText}
                 onChange={(e) => setInboxText(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddIdea();
+                  }
+                }}
                 style={{ resize: 'vertical', marginBottom: 12, background: 'var(--bg-card)' }}
               />
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <span style={{ fontSize: 12.5, color: 'var(--success-text)', fontWeight: 500 }}>
-                  {inboxNotice}
+                <span style={{ fontSize: 12, color: 'var(--success-text)', fontWeight: 500 }}>
+                  {inboxNotice || 'Ctrl+Enter 快速丢入'}
                 </span>
                 <button type="submit" className="btn btn-primary" disabled={!inboxText.trim()}>
                   <Send size={14} />
-                  写入 Inbox.md
+                  丢进灵感池
                 </button>
               </div>
             </form>
           </div>
 
           <div className="inbox-stream-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-              <span className="section-caption">Inbox.md 实时记录流</span>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  loadNote('Inbox.md');
-                  setMainTab('editor');
-                  if (isMobile) setMobileTab('view');
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+                marginBottom: 14,
+              }}
+            >
+              <span className="section-caption">灵感池列表 ({filteredIdeas.length})</span>
+              <div className="mode-tabs">
+                <button
+                  type="button"
+                  className={`mode-tab ${ideaFilter === 'open' ? 'active' : ''}`}
+                  onClick={() => {
+                    setIdeaFilter('open');
+                    refreshIdeas('open').catch(handleApiError);
+                  }}
+                >
+                  待认领 ({totalOpenIdeas})
+                </button>
+                <button
+                  type="button"
+                  className={`mode-tab ${ideaFilter === 'claimed' ? 'active' : ''}`}
+                  onClick={() => {
+                    setIdeaFilter('claimed');
+                    refreshIdeas('claimed').catch(handleApiError);
+                  }}
+                >
+                  已认领 ({totalClaimedIdeas})
+                </button>
+                <button
+                  type="button"
+                  className={`mode-tab ${ideaFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => {
+                    setIdeaFilter('all');
+                    refreshIdeas('all').catch(handleApiError);
+                  }}
+                >
+                  全部 ({totalOpenIdeas + totalClaimedIdeas})
+                </button>
+              </div>
+            </div>
+
+            {filteredIdeas.length === 0 ? (
+              <div
+                style={{
+                  padding: '28px 16px',
+                  textAlign: 'center',
+                  color: 'var(--text-soft)',
+                  fontSize: 13,
+                  background: 'var(--bg-subtle)',
+                  borderRadius: 12,
                 }}
               >
-                <Sparkles size={13} />
-                在编辑器打开
-              </button>
-            </div>
-            <MarkdownView
-              content={inboxContent || '暂无收件箱记录'}
-              theme={theme}
-              hideLeadingTitle="Inbox 灵感收件箱"
-              onOpenWikiLink={handleOpenWikiLink}
-            />
+                {ideaFilter === 'open'
+                  ? '暂无待认领灵感。左侧想到什么直接先丢上来吧。'
+                  : '暂无符合条件的灵感记录。'}
+              </div>
+            ) : (
+              <div className="idea-list">
+                {filteredIdeas.map((idea) => {
+                  const selectedTarget = claimTargets[idea.id] || activeWorkspaceId || workspaces[0]?.id || '';
+                  const selectedMode = claimModes[idea.id] || 'append_inbox';
+                  return (
+                    <div key={idea.id} className="idea-card">
+                      <div className="idea-card-meta">
+                        <span>
+                          <strong>{idea.author.name}</strong> · {idea.source} ·{' '}
+                          {new Date(idea.createdAt).toLocaleString('zh-CN')}
+                        </span>
+                        <span
+                          className={`pill-badge ${
+                            idea.status === 'open' ? 'pill-badge-warn' : 'pill-badge-success'
+                          }`}
+                        >
+                          {idea.status === 'open' ? '待认领' : '已认领'}
+                        </span>
+                      </div>
+
+                      <div className="idea-card-content">{idea.content}</div>
+
+                      {idea.status === 'open' ? (
+                        <div className="idea-card-actions">
+                          <select
+                            className="form-input idea-select"
+                            aria-label="选择认领目标项目"
+                            value={selectedTarget}
+                            onChange={(e) =>
+                              setClaimTargets((prev) => ({ ...prev, [idea.id]: e.target.value }))
+                            }
+                          >
+                            {workspaces.map((ws) => (
+                              <option key={ws.id} value={ws.id}>
+                                {ws.name}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            className="form-input idea-select"
+                            aria-label="选择认领方式"
+                            value={selectedMode}
+                            onChange={(e) =>
+                              setClaimModes((prev) => ({
+                                ...prev,
+                                [idea.id]: e.target.value as 'append_inbox' | 'create_note',
+                              }))
+                            }
+                          >
+                            <option value="append_inbox">追加到项目 Inbox.md</option>
+                            <option value="create_note">立项新建文档</option>
+                          </select>
+
+                          <div style={{ display: 'flex', gap: 6, marginLeft: 'auto' }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-success"
+                              disabled={claimingId === idea.id || !selectedTarget}
+                              onClick={() => handleClaimIdea(idea)}
+                            >
+                              <Check size={13} />
+                              {claimingId === idea.id ? '认领中...' : '认领走'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-danger"
+                              onClick={() => handleDeleteIdea(idea.id)}
+                            >
+                              <Trash2 size={13} />
+                              删除
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="idea-card-claimed-foot">
+                          <span>
+                            已由 <strong>{idea.claimedBy}</strong> 认领至{' '}
+                            <code>{idea.claimedWorkspaceName}</code> / <code>{idea.claimedNotePath}</code>
+                          </span>
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            {idea.claimedWorkspaceId && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={async () => {
+                                  if (!idea.claimedWorkspaceId) return;
+                                  setActiveWorkspaceId(idea.claimedWorkspaceId);
+                                  localStorage.setItem(ACTIVE_WORKSPACE_KEY, idea.claimedWorkspaceId);
+                                  await loadWorkspaceData(idea.claimedWorkspaceId, idea.claimedNotePath);
+                                  setMainTab('editor');
+                                  if (isMobile) setMobileTab('view');
+                                }}
+                              >
+                                <Sparkles size={12} />
+                                前往开工
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-ghost"
+                              onClick={() => handleDeleteIdea(idea.id)}
+                            >
+                              清除记录
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                {ideasHasMore && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ alignSelf: 'center', marginTop: 4 }}
+                    disabled={loadingMoreIdeas}
+                    onClick={handleLoadMoreIdeas}
+                  >
+                    {loadingMoreIdeas ? '加载中...' : '加载更多灵感'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
+    </main>
+  );
+
+  const historyCardEl = (
+    <main className="main-card">
+      <HistoryPane
+        workspaceId={activeWorkspaceId}
+        workspaceName={activeWorkspace?.name ?? '当前项目'}
+        commits={commits}
+        totalCount={commitsTotalCount}
+        hasMore={commitsHasMore}
+        loadingMore={loadingMoreHistory}
+        filterType={historyFilterType}
+        externalChangeCount={externalChangeCount}
+        onFilterChange={handleChangeHistoryFilter}
+        onLoadMore={handleLoadMoreHistory}
+        onRefresh={async () => {
+          if (activeWorkspaceId) await loadWorkspaceData(activeWorkspaceId, activePath);
+          showToast('已刷新线性提交历史');
+        }}
+        onRollbackCompleted={async (commit) => {
+          if (activeWorkspaceId) await loadWorkspaceData(activeWorkspaceId, activePath);
+          showToast(`已生成回滚提交 ${commit.shortId}`);
+        }}
+        onArchivedExternal={async (commit) => {
+          if (activeWorkspaceId) await loadWorkspaceData(activeWorkspaceId, activePath);
+          if (commit) {
+            showToast(`外部改动已归档为提交 ${commit.shortId}`);
+          }
+        }}
+        onToast={showToast}
+      />
     </main>
   );
 
@@ -1052,22 +1889,58 @@ export const App: React.FC = () => {
     <div className="app-shell">
       {isMobile && (
         <header className="mobile-topbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
             <div className="brand-logo" style={{ width: 26, height: 26 }}>
               <BookOpen size={14} />
             </div>
-            <span style={{ fontWeight: 700, fontSize: 14 }}>MarkLoom</span>
-            <span className="pill-badge">{vaultName}</span>
+            <select
+              className="mobile-ws-select"
+              aria-label="切换项目"
+              value={activeWorkspaceId}
+              onChange={(e) => handleSwitchWorkspace(e.target.value)}
+            >
+              {workspaces.map((ws) => (
+                <option key={ws.id} value={ws.id}>
+                  {ws.name}
+                </option>
+              ))}
+            </select>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              title="云同步设置"
+              onClick={() => setSyncOpen(true)}
+            >
+              <Cloud size={15} />
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              title="项目工作区管理"
+              onClick={() => setWorkspaceModalOpen(true)}
+            >
+              <Settings2 size={15} />
+            </button>
+            {deployMode === 'server' && currentUser && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon"
+                title="账号管理"
+                onClick={() => setAccountManageOpen(true)}
+              >
+                <Users size={15} />
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost btn-icon"
               title="MCP 接入"
               onClick={() => setAgentOpen(true)}
             >
-              <Bot size={16} />
+              <Bot size={15} />
             </button>
             <button
               type="button"
@@ -1075,7 +1948,7 @@ export const App: React.FC = () => {
               title="切换深浅色主题"
               onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             >
-              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+              {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
             </button>
           </div>
         </header>
@@ -1087,9 +1960,11 @@ export const App: React.FC = () => {
             {sidebarEl}
             {mainTab === 'proposals'
               ? proposalsCardEl
-              : mainTab === 'inbox'
-                ? inboxCardEl
-                : editorCardEl}
+              : mainTab === 'history'
+                ? historyCardEl
+                : mainTab === 'inbox'
+                  ? inboxCardEl
+                  : editorCardEl}
             {inspectorRailEl}
           </>
         ) : (
@@ -1097,6 +1972,7 @@ export const App: React.FC = () => {
             {mobileTab === 'notes' && sidebarEl}
             {mobileTab === 'view' && editorCardEl}
             {mobileTab === 'inbox' && inboxCardEl}
+            {mobileTab === 'history' && historyCardEl}
             {mobileTab === 'proposals' && proposalsCardEl}
           </>
         )}
@@ -1109,7 +1985,7 @@ export const App: React.FC = () => {
             className={`mobile-nav-btn ${mobileTab === 'notes' ? 'active' : ''}`}
             onClick={() => setMobileTab('notes')}
           >
-            <Folder size={18} />
+            <Folder size={17} />
             笔记
           </button>
           <button
@@ -1117,7 +1993,7 @@ export const App: React.FC = () => {
             className={`mobile-nav-btn ${mobileTab === 'view' ? 'active' : ''}`}
             onClick={() => setMobileTab('view')}
           >
-            <BookOpen size={18} />
+            <BookOpen size={17} />
             展示
           </button>
           <button
@@ -1125,24 +2001,24 @@ export const App: React.FC = () => {
             className={`mobile-nav-btn ${mobileTab === 'inbox' ? 'active' : ''}`}
             onClick={() => setMobileTab('inbox')}
           >
-            <Inbox size={18} />
-            速记
+            <Inbox size={17} />
+            速记{openIdeasCount > 0 ? `(${openIdeasCount})` : ''}
+          </button>
+          <button
+            type="button"
+            className={`mobile-nav-btn ${mobileTab === 'history' ? 'active' : ''}`}
+            onClick={() => setMobileTab('history')}
+          >
+            <GitCommitHorizontal size={17} />
+            历史
           </button>
           <button
             type="button"
             className={`mobile-nav-btn ${mobileTab === 'proposals' ? 'active' : ''}`}
             onClick={() => setMobileTab('proposals')}
           >
-            <GitPullRequest size={18} />
-            审批 {pendingProposals.length > 0 ? `(${pendingProposals.length})` : ''}
-          </button>
-          <button
-            type="button"
-            className="mobile-nav-btn"
-            onClick={() => setSyncOpen(true)}
-          >
-            <Cloud size={18} />
-            同步
+            <GitPullRequest size={17} />
+            审批{pendingProposals.length > 0 ? `(${pendingProposals.length})` : ''}
           </button>
         </nav>
       )}
@@ -1153,16 +2029,87 @@ export const App: React.FC = () => {
         onCreate={handleCreateNote}
       />
 
+      {moveOpen && (
+        <div className="modal-backdrop" onClick={() => setMoveOpen(false)}>
+          <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>重命名 / 移动文档</h3>
+            <p style={{ fontSize: 13, color: 'var(--text-soft)' }}>
+              原路径：<code>{activePath}</code>（移动后将自动记入线性提交历史）
+            </p>
+            <form onSubmit={handleMoveNote}>
+              <div className="form-group">
+                <label>目标相对路径（须以 .md 结尾，可包含新文件夹）</label>
+                <input
+                  className="form-input"
+                  value={moveTargetPath}
+                  onChange={(e) => setMoveTargetPath(e.target.value)}
+                  placeholder="例如：archive/设计规范-v2.md"
+                  autoFocus
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setMoveOpen(false)}>
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={movingNote || !moveTargetPath.trim() || moveTargetPath.trim() === activePath}
+                >
+                  {movingNote ? '移动中...' : '确认移动'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       <SyncModal
         open={syncOpen}
+        workspaceId={activeWorkspaceId}
+        workspaceName={activeWorkspace?.name ?? '当前项目'}
+        serverMode={deployMode === 'server'}
         onClose={() => setSyncOpen(false)}
-        onSyncCompleted={() => refreshAll(activePath)}
+        onSyncCompleted={() =>
+          activeWorkspaceId ? loadWorkspaceData(activeWorkspaceId, activePath) : Promise.resolve()
+        }
         onConfigUpdated={(cfg) => setSyncConfig(cfg)}
       />
 
-      <AgentModal open={agentOpen} onClose={() => setAgentOpen(false)} />
+      <AgentModal
+        open={agentOpen}
+        workspaceId={activeWorkspaceId}
+        onClose={() => setAgentOpen(false)}
+      />
 
-      {needToken && (
+      <WorkspaceModal
+        open={workspaceModalOpen}
+        onClose={() => setWorkspaceModalOpen(false)}
+        mode={deployMode}
+        isSingleVaultMode={isSingleVaultMode}
+        allowExternalPaths={allowExternalPaths}
+        activeWorkspace={activeWorkspace}
+        onUpdated={async (switchToId) => {
+          await refreshAll(switchToId);
+        }}
+        onToast={showToast}
+      />
+
+      <AuthModal
+        open={needsServerAuth || accountManageOpen}
+        needsSetup={needsSetup}
+        currentUser={currentUser}
+        onClose={needsServerAuth ? undefined : () => setAccountManageOpen(false)}
+        onAuthenticated={async (user) => {
+          setCurrentUser(user);
+          setNeedsServerAuth(false);
+          setNeedsSetup(false);
+          await refreshAll();
+        }}
+        onToast={showToast}
+      />
+
+      {needToken && deployMode === 'local' && (
         <div className="modal-backdrop">
           <div className="modal-card" style={{ maxWidth: 420 }}>
             <h3 style={{ marginTop: 0 }}>需要访问令牌（Token）</h3>

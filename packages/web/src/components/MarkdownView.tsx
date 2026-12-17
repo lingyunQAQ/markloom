@@ -5,10 +5,12 @@ import 'highlight.js/styles/github-dark.css';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import { Marked } from 'marked';
+import { buildAssetUrl } from '../api';
 
 interface MarkdownViewProps {
   content: string;
   theme: 'light' | 'dark';
+  workspaceId?: string;
   hideLeadingTitle?: string;
   onOpenWikiLink?: (target: string) => void;
 }
@@ -97,6 +99,7 @@ function preprocessMarkdown(raw: string): {
 export const MarkdownView: React.FC<MarkdownViewProps> = ({
   content,
   theme,
+  workspaceId,
   hideLeadingTitle,
   onOpenWikiLink,
 }) => {
@@ -168,6 +171,16 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
           }
           return `<a href="${escapeHtml(href || '#')}" target="_blank" rel="noopener noreferrer">${text}</a>`;
         },
+        image({ href, title, text }) {
+          const rawHref = (href || '').trim();
+          const normalized = rawHref.replace(/^\.\//, '');
+          const finalSrc =
+            normalized.startsWith('assets/') && !/^[a-zA-Z]+:/.test(normalized)
+              ? buildAssetUrl(normalized, workspaceId)
+              : rawHref;
+          const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+          return `<figure class="md-image-figure"><img src="${escapeHtml(finalSrc)}" alt="${escapeHtml(text || '')}"${titleAttr} loading="lazy" /></figure>\n`;
+        },
       },
     });
 
@@ -177,11 +190,11 @@ export const MarkdownView: React.FC<MarkdownViewProps> = ({
     }
 
     const sanitized = DOMPurify.sanitize(html, {
-      ADD_TAGS: ['button'],
-      ADD_ATTR: ['data-wikilink', 'data-heading-idx', 'target', 'rel', 'type'],
+      ADD_TAGS: ['button', 'figure', 'img'],
+      ADD_ATTR: ['data-wikilink', 'data-heading-idx', 'target', 'rel', 'type', 'src', 'alt', 'title', 'loading'],
     });
     return { renderedHtml: sanitized, mermaidSources };
-  }, [content, hideLeadingTitle]);
+  }, [content, hideLeadingTitle, workspaceId]);
 
   useEffect(() => {
     const el = containerRef.current;

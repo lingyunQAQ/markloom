@@ -3,16 +3,21 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { serve } from '@hono/node-server';
-import { Vault } from '@markloom/core';
-import { createMarkLoomApp } from './app.js';
+import { AuthManager, WorkspaceManager } from '@markloom/core';
+import { createMarkLoomApp, type ServerDeployMode } from './app.js';
 import { startMcpStdioServer } from './mcp.js';
 
 interface ParsedArgs {
   command: 'serve' | 'mcp' | 'help';
-  vault: string;
+  mode: ServerDeployMode;
+  vault?: string;
+  workspaces?: string;
   port: number;
   host: string;
   token?: string;
+  agent?: string;
+  adminUser?: string;
+  adminPass?: string;
 }
 
 function parseCliArgs(argv: string[]): ParsedArgs {
@@ -25,13 +30,18 @@ function parseCliArgs(argv: string[]): ParsedArgs {
     command = first;
     idx = 1;
   } else if (first === '--help' || first === '-h' || first === 'help') {
-    return { command: 'help', vault: './demo-vault', port: 3456, host: '127.0.0.1' };
+    return { command: 'help', mode: 'local', port: 3456, host: '127.0.0.1' };
   }
 
-  let vault = process.env.MARKLOOM_VAULT || './demo-vault';
+  let mode: ServerDeployMode = process.env.MARKLOOM_MODE === 'server' ? 'server' : 'local';
+  let vault = process.env.MARKLOOM_VAULT || undefined;
+  let workspaces = process.env.MARKLOOM_WORKSPACES || undefined;
   let port = Number(process.env.MARKLOOM_PORT || 3456);
   let host = process.env.MARKLOOM_HOST || '127.0.0.1';
   let token = process.env.MARKLOOM_TOKEN || undefined;
+  let agent = process.env.MARKLOOM_AGENT || undefined;
+  let adminUser = process.env.MARKLOOM_ADMIN_USER || undefined;
+  let adminPass = process.env.MARKLOOM_ADMIN_PASS || undefined;
 
   for (let i = idx; i < args.length; i++) {
     const flag = args[i];
@@ -39,23 +49,38 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       command = 'help';
       break;
     }
-    if (flag === '--vault' && args[i + 1]) {
+    if (flag === '--mode' && args[i + 1]) {
+      mode = args[++i] === 'server' ? 'server' : 'local';
+    } else if (flag === '--vault' && args[i + 1]) {
       vault = args[++i];
+    } else if (flag === '--workspaces' && args[i + 1]) {
+      workspaces = args[++i];
     } else if (flag === '--port' && args[i + 1]) {
       port = Number(args[++i]);
     } else if (flag === '--host' && args[i + 1]) {
       host = args[++i];
     } else if (flag === '--token' && args[i + 1]) {
       token = args[++i];
+    } else if (flag === '--agent' && args[i + 1]) {
+      agent = args[++i];
+    } else if (flag === '--admin-user' && args[i + 1]) {
+      adminUser = args[++i];
+    } else if (flag === '--admin-pass' && args[i + 1]) {
+      adminPass = args[++i];
     }
   }
 
   return {
     command,
-    vault: path.resolve(vault),
+    mode,
+    vault: vault ? path.resolve(vault) : undefined,
+    workspaces: workspaces ? path.resolve(workspaces) : undefined,
     port: Number.isFinite(port) && port > 0 ? port : 3456,
     host,
     token,
+    agent,
+    adminUser,
+    adminPass,
   };
 }
 
@@ -77,12 +102,16 @@ function printHelp(): void {
   console.log(`MarkLoom CLI
 
 用法:
-  markloom serve [--vault <目录>] [--port 3456] [--host 127.0.0.1] [--token <密钥>]
-  markloom mcp   [--vault <目录>]
+  markloom serve [--mode local|server] [--workspaces <目录> | --vault <目录>] [--port 3456] [--host 127.0.0.1] [--token <密钥>]
+  markloom mcp   [--workspaces <目录> | --vault <目录>] [--agent <名称>]
 
-说明:
-  serve   启动本地 Web 编辑器、三端展示界面与多云同步服务
-  mcp     启动标准 stdio MCP Server（供 Claude Code / Cursor / Antigravity 连接）
+参数说明:
+  --mode          运行模式：local（默认，本机免登录）或 server（多用户服务器协同模式）
+  --workspaces    多项目工作区根目录（每个子文件夹自动成为一个隔离项目）
+  --vault         单项目知识库目录（向后兼容，未指定 workspaces 时默认 ./demo-vault）
+  --agent         MCP 模式下的默认 Agent 身份名称（便于线性提交图区分多个 Agent）
+  --admin-user    server 模式首次启动自动创建管理员账号名
+  --admin-pass    server 模式首次启动自动创建管理员密码（不会回显到日志）
 `);
 }
 
@@ -94,18 +123,45 @@ async function main(): Promise<void> {
     return;
   }
 
-  const vault = new Vault(parsed.vault);
-  await vault.ensureRoot();
+  const workspacesRoot = parsed.workspaces;
+  const singleVault = workspacesRoot ? undefined : (parsed.vault ?? path.resolve('./demo-vault'));
+
+  const manager = workspacesRoot
+    ? new WorkspaceManager({
+        workspacesRoot,
+        allowExternalPaths: parsed.mode === 'local',
+      })
+    : new WorkspaceManager({
+        singleVaultDir: singleVault,
+      });
+
+  await manager.init();
 
   if (parsed.command === 'mcp') {
-    await startMcpStdioServer(vault.rootDir);
+    await startMcpStdioServer({
+      workspaceManager: manager,
+      defaultAgentName: parsed.agent,
+    });
     return;
+  }
+
+  if (parsed.mode === 'server' && parsed.adminUser && parsed.adminPass) {
+    const auth = new AuthManager(manager.hubDataDir);
+    if (!(await auth.hasAnyUser())) {
+      const created = await auth.setupAdmin({
+        username: parsed.adminUser,
+        password: parsed.adminPass,
+      });
+      await manager.grantOwnerToAll(created.user);
+      console.log(`  管理员初始化: 已创建管理员账号 ${created.user.username}`);
+    }
   }
 
   const currentDir = path.dirname(fileURLToPath(import.meta.url));
   const webDistDir = path.resolve(currentDir, '../../web/dist');
   const app = createMarkLoomApp({
-    vaultDir: vault.rootDir,
+    mode: parsed.mode,
+    workspaceManager: manager,
     webDistDir,
     accessToken: parsed.token,
   });
@@ -117,15 +173,22 @@ async function main(): Promise<void> {
       hostname: parsed.host,
     },
     (info) => {
-      console.log(`\nMarkLoom 服务已启动:`);
-      console.log(`  知识库路径: ${vault.rootDir}`);
+      const list = manager.listWorkspaces();
+      console.log(`\nMarkLoom 服务已启动 (${parsed.mode === 'server' ? '服务器协同模式' : '本地工作台模式'}):`);
+      if (workspacesRoot) {
+        console.log(`  多项目目录: ${workspacesRoot}（共 ${list.length} 个项目工作区）`);
+      } else {
+        console.log(`  知识库路径: ${singleVault}`);
+      }
       console.log(`  本地访问:   http://127.0.0.1:${info.port}`);
       if (parsed.host === '0.0.0.0') {
         for (const ip of getLanAddresses()) {
           console.log(`  局域网访问: http://${ip}:${info.port}`);
         }
       }
-      if (parsed.token) {
+      if (parsed.mode === 'server') {
+        console.log(`  账号鉴权:   已开启服务器多用户协同认证`);
+      } else if (parsed.token) {
         console.log(`  访问保护:   已开启 Token 鉴权`);
       }
     }

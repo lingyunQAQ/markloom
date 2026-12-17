@@ -14,6 +14,7 @@ export interface ChangeProposal {
   operation: ProposalOperation;
   sectionHeading?: string;
   author: string;
+  authorType?: 'human' | 'agent';
   reason: string;
   baseHash: string | null;
   originalContent: string;
@@ -21,6 +22,8 @@ export interface ChangeProposal {
   diff: LineDiffSummary;
   createdAt: string;
   resolvedAt?: string;
+  reviewedBy?: string;
+  commitId?: string;
   resolutionNote?: string;
 }
 
@@ -31,6 +34,7 @@ export interface CreateProposalInput {
   sectionHeading?: string;
   appendIfMissing?: boolean;
   author?: string;
+  authorType?: 'human' | 'agent';
   reason: string;
 }
 
@@ -91,6 +95,7 @@ export class ProposalStore {
       operation: input.operation,
       sectionHeading: input.sectionHeading,
       author: input.author?.trim() || 'agent',
+      authorType: input.authorType ?? 'agent',
       reason: input.reason.trim() || '未填写修改说明',
       baseHash: existing !== null ? sha256(existing) : null,
       originalContent,
@@ -141,7 +146,10 @@ export class ProposalStore {
     }
   }
 
-  async approveProposal(id: string, options: { force?: boolean } = {}): Promise<ChangeProposal> {
+  async approveProposal(
+    id: string,
+    options: { force?: boolean; reviewedBy?: string; commitId?: string } = {}
+  ): Promise<ChangeProposal> {
     const proposal = await this.getProposal(id);
     if (!proposal) {
       throw new Error(`未找到提案: ${id}`);
@@ -162,6 +170,20 @@ export class ProposalStore {
 
     proposal.status = 'approved';
     proposal.resolvedAt = new Date().toISOString();
+    if (options.reviewedBy?.trim()) {
+      proposal.reviewedBy = options.reviewedBy.trim();
+    }
+    if (options.commitId?.trim()) {
+      proposal.commitId = options.commitId.trim();
+    }
+    await fs.writeFile(this.proposalFilePath(id), JSON.stringify(proposal, null, 2), 'utf-8');
+    return proposal;
+  }
+
+  async attachCommitId(id: string, commitId: string): Promise<ChangeProposal | null> {
+    const proposal = await this.getProposal(id);
+    if (!proposal) return null;
+    proposal.commitId = commitId;
     await fs.writeFile(this.proposalFilePath(id), JSON.stringify(proposal, null, 2), 'utf-8');
     return proposal;
   }

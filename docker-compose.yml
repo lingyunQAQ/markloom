@@ -1,0 +1,22 @@
+services:
+  markloom:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: markloom
+    restart: unless-stopped
+    ports:
+      - "3456:3456"
+    volumes:
+      # 宿主机持久化多项目文档目录，每个子目录都会被自动识别为隔离项目
+      - ./workspaces:/data/workspaces
+    environment:
+      # local：本机免登录模式（默认，适合个人 + 局域网手机 + 云盘同步）
+      # server：团队多人协同服务器模式（开箱多用户登录、权限与乐观锁防冲突，无需网盘）
+      MARKLOOM_MODE: local
+      MARKLOOM_HOST: 0.0.0.0
+      MARKLOOM_PORT: 3456
+      MARKLOOM_WORKSPACES: /data/workspaces
+      # 若启用 server 模式首次启动自动创建管理员，请取消下方两行注释并修改强密码：
+      # MARKLOOM_ADMIN_USER: admin
+      # MARKLOOM_ADMIN_PASS: ChangeThisStrongPassword!

@@ -1,3 +1,4 @@
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
@@ -9,6 +10,32 @@ import {
 
 export const IGNORED_DIR_NAMES = new Set(['.markloom', '.git', 'node_modules']);
 
+export const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif']);
+
+const MIME_BY_IMAGE_EXT: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+};
+
+const EXT_BY_IMAGE_MIME: Record<string, string> = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/webp': '.webp',
+  'image/avif': '.avif',
+};
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+export function computeContentHash(content: string): string {
+  return crypto.createHash('sha256').update(content, 'utf-8').digest('hex');
+}
+
 export interface NoteMeta {
   path: string;
   title: string;
@@ -16,6 +43,7 @@ export interface NoteMeta {
   size: number;
   updatedAt: string;
   wordCount: number;
+  contentHash: string;
 }
 
 export interface NoteDetail extends NoteMeta {
@@ -183,6 +211,7 @@ export class Vault {
         size: stat.size,
         updatedAt: stat.mtime.toISOString(),
         wordCount: countWords(body),
+        contentHash: computeContentHash(content),
       });
     }
     return metas;
@@ -286,6 +315,7 @@ export class Vault {
       size: stat.size,
       updatedAt: stat.mtime.toISOString(),
       wordCount: countWords(body),
+      contentHash: computeContentHash(content),
       content,
       frontmatter: data,
       headings: extractHeadings(content),
@@ -310,6 +340,7 @@ export class Vault {
       size: stat.size,
       updatedAt: stat.mtime.toISOString(),
       wordCount: countWords(body),
+      contentHash: computeContentHash(content),
     };
   }
 
@@ -321,6 +352,111 @@ export class Vault {
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
         return false;
+      }
+      throw err;
+    }
+  }
+
+  async renameNote(
+    fromRelPath: string,
+    toRelPath: string
+  ): Promise<{ fromPath: string; toPath: string; content: string; meta: NoteMeta }> {
+    const fromSafe = resolveSafePath(this.rootDir, fromRelPath);
+    const toSafe = resolveSafePath(this.rootDir, toRelPath);
+
+    if (!fromSafe.relPosix.toLowerCase().endsWith('.md') || !toSafe.relPosix.toLowerCase().endsWith('.md')) {
+      throw new Error('源路径与目标路径都必须是 .md 文件');
+    }
+    if (fromSafe.relPosix === toSafe.relPosix) {
+      throw new Error('目标路径与原路径相同');
+    }
+
+    const content = await this.readRaw(fromSafe.relPosix);
+    if (content === null) {
+      throw new Error(`找不到源笔记: ${fromSafe.relPosix}`);
+    }
+    const targetExisting = await this.readRaw(toSafe.relPosix);
+    if (targetExisting !== null) {
+      throw new Error(`目标笔记已存在，请换一个名称: ${toSafe.relPosix}`);
+    }
+
+    await fs.mkdir(path.dirname(toSafe.absPath), { recursive: true });
+    await fs.rename(fromSafe.absPath, toSafe.absPath);
+    const stat = await fs.stat(toSafe.absPath);
+    const { data, body } = parseFrontmatter(content);
+
+    return {
+      fromPath: fromSafe.relPosix,
+      toPath: toSafe.relPosix,
+      content,
+      meta: {
+        path: toSafe.relPosix,
+        title: deriveTitle(toSafe.relPosix, data, body),
+        tags: normalizeTags(data.tags),
+        size: stat.size,
+        updatedAt: stat.mtime.toISOString(),
+        wordCount: countWords(body),
+        contentHash: computeContentHash(content),
+      },
+    };
+  }
+
+  async saveImageAsset(input: {
+    buffer: Buffer;
+    originalName?: string;
+    mimeType?: string;
+  }): Promise<{ relPath: string; fileName: string; size: number; mimeType: string }> {
+    if (!input.buffer || input.buffer.length === 0) {
+      throw new Error('图片内容不能为空');
+    }
+    if (input.buffer.length > MAX_IMAGE_BYTES) {
+      throw new Error('单张图片大小不能超过 10 MB');
+    }
+
+    const mimeClean = input.mimeType?.split(';')[0]?.trim().toLowerCase() ?? '';
+    const origExt = input.originalName ? path.extname(input.originalName).toLowerCase() : '';
+    const ext = EXT_BY_IMAGE_MIME[mimeClean] || (ALLOWED_IMAGE_EXTS.has(origExt) ? origExt : '');
+    if (!ext || !ALLOWED_IMAGE_EXTS.has(ext)) {
+      throw new Error('仅支持上传 PNG / JPG / GIF / WebP / AVIF 图片格式');
+    }
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const rand = crypto.randomBytes(3).toString('hex');
+    const fileName = `img_${stamp}_${rand}${ext}`;
+    const relPath = `assets/${fileName}`;
+    const { absPath } = resolveSafePath(this.rootDir, relPath);
+
+    await fs.mkdir(path.dirname(absPath), { recursive: true });
+    await fs.writeFile(absPath, input.buffer);
+
+    return {
+      relPath,
+      fileName,
+      size: input.buffer.length,
+      mimeType: MIME_BY_IMAGE_EXT[ext] ?? 'application/octet-stream',
+    };
+  }
+
+  async readAsset(relAssetPath: string): Promise<{ buffer: Buffer; mimeType: string } | null> {
+    const { absPath, relPosix } = resolveSafePath(this.rootDir, relAssetPath);
+    if (!relPosix.startsWith('assets/')) {
+      throw new Error('仅允许读取 assets/ 目录下的资源文件');
+    }
+    const ext = path.posix.extname(relPosix).toLowerCase();
+    if (!ALLOWED_IMAGE_EXTS.has(ext)) {
+      throw new Error('不支持的图片资源格式');
+    }
+    try {
+      const buffer = await fs.readFile(absPath);
+      return {
+        buffer,
+        mimeType: MIME_BY_IMAGE_EXT[ext] ?? 'application/octet-stream',
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return null;
       }
       throw err;
     }

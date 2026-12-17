@@ -52,4 +52,42 @@ describe('Vault & resolveSafePath', () => {
     expect(deleted).toBe(true);
     expect(await vault.readRaw('alpha.md')).toBeNull();
   });
+
+  it('renames/moves notes safely and saves/reads whitelisted image assets', async () => {
+    await vault.writeNote('draft.md', '# 草稿\n\n待归档内容\n');
+    await vault.writeNote('existing.md', '# 已存在\n');
+
+    await expect(vault.renameNote('draft.md', 'existing.md')).rejects.toThrow(/已存在/);
+    await expect(vault.renameNote('draft.md', '../escape.md')).rejects.toThrow();
+
+    const moved = await vault.renameNote('draft.md', 'archive/final.md');
+    expect(moved.fromPath).toBe('draft.md');
+    expect(moved.toPath).toBe('archive/final.md');
+    expect(await vault.readRaw('draft.md')).toBeNull();
+    expect(await vault.readRaw('archive/final.md')).toContain('待归档内容');
+
+    // 图片上传安全校验：拒绝 SVG XSS 与空文件，允许 PNG
+    await expect(
+      vault.saveImageAsset({
+        buffer: Buffer.from('<svg onload="alert(1)"/>'),
+        originalName: 'evil.svg',
+        mimeType: 'image/svg+xml',
+      })
+    ).rejects.toThrow(/仅支持上传/);
+
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const savedImg = await vault.saveImageAsset({
+      buffer: pngHeader,
+      originalName: 'screenshot.png',
+      mimeType: 'image/png',
+    });
+    expect(savedImg.relPath.startsWith('assets/')).toBe(true);
+
+    const readBack = await vault.readAsset(savedImg.relPath);
+    expect(readBack?.mimeType).toBe('image/png');
+    expect(readBack?.buffer.equals(pngHeader)).toBe(true);
+
+    await expect(vault.readAsset('../secret.png')).rejects.toThrow();
+    await expect(vault.readAsset('notes/not-asset.png')).rejects.toThrow();
+  });
 });
